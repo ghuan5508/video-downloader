@@ -71,6 +71,8 @@ struct DownloadItem: Identifiable, Codable {
     var speedBytesPerSecond: Double = 0
     var state: DownloadState = .waiting
     var localFileName: String? = nil
+    /// Dated subfolder under 网盘下载文件 for pan downloads.
+    var saveSubfolder: String? = nil
     var savedToPhotos: Bool = false
     var errorMessage: String? = nil
     var hlsSegmentIndex: Int = 0

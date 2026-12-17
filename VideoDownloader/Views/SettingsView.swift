@@ -4,6 +4,7 @@ import UIKit
 struct SettingsView: View {
     @EnvironmentObject private var manager: DownloadManager
     @AppStorage("saveToPhotos") private var saveToPhotos = true
+    @AppStorage("maxThreads") private var maxThreads = 128
     @AppStorage("baiduCookie") private var baiduCookie = ""
     @AppStorage("quarkCookie") private var quarkCookie = ""
     @AppStorage("aliCookie") private var aliCookie = ""
@@ -21,6 +22,14 @@ struct SettingsView: View {
             Form {
                 Section {
                     Toggle("下载完成保存到相册", isOn: $saveToPhotos)
+                    Picker("下载线程数", selection: $maxThreads) {
+                        ForEach([16, 32, 64, 128, 256, 512, 1000], id: \.self) { count in
+                            Text("\(count) 线程").tag(count)
+                        }
+                    }
+                    Text("线程越多峰值可能越高，但网盘可能掐连接导致波动、失败和发热。文件较小时实际线程数会按文件大小自动减少。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 } header: {
                     Text("下载")
                 } footer: {
@@ -241,9 +250,9 @@ struct SettingsView: View {
     private func refreshSize() {
         let dir = Helpers.downloadsDirectory
         var total: Int64 = 0
-        if let files = try? FileManager.default.contentsOfDirectory(
+        if let enumerator = FileManager.default.enumerator(
             at: dir, includingPropertiesForKeys: [.fileSizeKey]) {
-            for file in files {
+            for case let file as URL in enumerator {
                 if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
                     total += Int64(size)
                 }

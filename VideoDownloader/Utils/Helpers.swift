@@ -51,14 +51,34 @@ enum Helpers {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
 
-    /// Folder where downloaded files are kept (visible in the Files app
-    /// only if file sharing is enabled; always reachable via share sheet).
+    /// The only folder visible in the Files app: pan downloads live in
+    /// dated subfolders inside it.
     static var downloadsDirectory: URL {
-        let dir = documentsDirectory.appendingPathComponent("Downloads", isDirectory: true)
+        let dir = documentsDirectory.appendingPathComponent("网盘下载文件", isDirectory: true)
         if !FileManager.default.fileExists(atPath: dir.path) {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         return dir
+    }
+
+    /// Hidden app data (task/history JSON), not shown in Files.
+    static var appSupportDirectory: URL {
+        let dir = FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    /// "12-17-18时46分夸克网盘" style subfolder name for a pan download.
+    static func panSubfolderName(sourceName: String, date: Date = Date()) -> String {
+        let cal = Calendar.current
+        let month = cal.component(.month, from: date)
+        let day = cal.component(.day, from: date)
+        let hour = cal.component(.hour, from: date)
+        let minute = cal.component(.minute, from: date)
+        return String(format: "%d-%d-%d时%02d分%@", month, day, hour, minute, sourceName)
     }
 
     /// If the clipboard currently holds text containing a link, return it.

@@ -8,6 +8,8 @@ import AVFoundation
 final class DownloadManager: ObservableObject {
     @Published private(set) var items: [DownloadItem] = []
     @Published private(set) var history: [HistoryEntry] = []
+    /// Path text for the download-complete popup (pan downloads).
+    @Published var completionNotice: String? = nil
 
     private var tasks: [UUID: Task<Void, Never>] = [:]
     private var chunkProgress: [UUID: [Int: Int64]] = [:]
@@ -17,10 +19,38 @@ final class DownloadManager: ObservableObject {
     private let historyFile: URL
 
     init() {
-        let docs = Helpers.documentsDirectory
-        itemsFile = docs.appendingPathComponent("downloads.json")
-        historyFile = docs.appendingPathComponent("history.json")
+        let support = Helpers.appSupportDirectory
+        itemsFile = support.appendingPathComponent("downloads.json")
+        historyFile = support.appendingPathComponent("history.json")
+        migrateLegacyFiles()
         load()
+    }
+
+    /// Move pre-existing Documents/Downloads + JSON into the new layout
+    /// so the Files app only shows 网盘下载文件.
+    private func migrateLegacyFiles() {
+        let fm = FileManager.default
+        let docs = Helpers.documentsDirectory
+        for name in ["downloads.json", "history.json"] {
+            let old = docs.appendingPathComponent(name)
+            let new = Helpers.appSupportDirectory.appendingPathComponent(name)
+            if fm.fileExists(atPath: old.path), !fm.fileExists(atPath: new.path) {
+                try? fm.moveItem(at: old, to: new)
+            } else if fm.fileExists(atPath: old.path) {
+                try? fm.removeItem(at: old)
+            }
+        }
+        let oldDownloads = docs.appendingPathComponent("Downloads", isDirectory: true)
+        if let files = try? fm.contentsOfDirectory(atPath: oldDownloads.path) {
+            for name in files {
+                let from = oldDownloads.appendingPathComponent(name)
+                let to = Helpers.downloadsDirectory.appendingPathComponent(name)
+                if !fm.fileExists(atPath: to.path) {
+                    try? fm.moveItem(at: from, to: to)
+                }
+            }
+            try? fm.removeItem(at: oldDownloads)
+        }
     }
 
     var activeCount: Int {
@@ -59,7 +89,7 @@ final class DownloadManager: ObservableObject {
     // MARK: - Adding tasks
 
     /// Returns a message to show the user, or nil when the task was added.
-    func add(info: VideoInfo, format: VideoFormat) -> String? {
+    func add(info: VideoInfo, format: VideoFormat, subfolder: String? = nil) -> String? {
         let duplicate = items.contains { item in
             item.downloadURLString == format.url.absoluteString
                 && (item.isActive || item.state == .finished || item.state == .paused)
@@ -83,7 +113,14 @@ final class DownloadManager: ObservableObject {
             headers: format.headers,
             totalBytes: format.sizeBytes ?? 0
         )
-        item.localFileName = uniqueFileName(title: info.title, ext: format.fileExtension)
+        item.saveSubfolder = subfolder
+        let fileName = uniqueFileName(title: info.title, ext: format.fileExtension)
+        item.localFileName = subfolder.map { "\($0)/\(fileName)" } ?? fileName
+        if let subfolder {
+            try? FileManager.default.createDirectory(
+                at: Helpers.downloadsDirectory.appendingPathComponent(subfolder, isDirectory: true),
+                withIntermediateDirectories: true)
+        }
         items.insert(item, at: 0)
         if !PanPlatform.isPanLink(info.pageURL) {
             recordHistory(info: info)
@@ -423,7 +460,8 @@ final class DownloadManager: ObservableObject {
             throw ExtractError.message("下载地址无效，重新解析一次试试")
         }
         let total = current.totalBytes
-        let chunkCount = max(4, min(64, Int(total / (1 * 1024 * 1024))))
+        let maxThreads = UserDefaults.standard.object(forKey: "maxThreads") as? Int ?? 128
+        let chunkCount = max(4, min(maxThreads, Int(total / (256 * 1024))))
         let chunkSize = (total + Int64(chunkCount) - 1) / Int64(chunkCount)
         let partsDir = partsDirectory(id: id)
         try FileManager.default.createDirectory(
@@ -728,6 +766,10 @@ final class DownloadManager: ObservableObject {
                 item.totalBytes = item.downloadedBytes
             }
         }
+        if let subfolder = current.saveSubfolder,
+           !UserDefaults.standard.bool(forKey: "hidePanPathNotice") {
+            completionNotice = "文件已保存到：文件 App → 我的 iPhone → 万能下载 → 网盘下载文件 → \(subfolder) → \((fileName as NSString).lastPathComponent)"
+        }
         save()
     }
 
@@ -789,7 +831,7 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate {
         }
         progressHandler = progress
         let config = URLSessionConfiguration.default
-        config.httpMaximumConnectionsPerHost = 64
+        config.httpMaximumConnectionsPerHost = UserDefaults.standard.object(forKey: "maxThreads") as? Int ?? 128
         config.timeoutIntervalForRequest = 60
         config.timeoutIntervalForResource = 3600
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)

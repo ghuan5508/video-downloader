@@ -375,7 +375,8 @@ struct PanView: View {
                 )
                 await MainActor.run {
                     downloadingID = nil
-                    if let message = manager.add(info: info, format: format) {
+                    let subfolder = Helpers.panSubfolderName(sourceName: share.sourceName)
+                    if let message = manager.add(info: info, format: format, subfolder: subfolder) {
                         alertMessage = message
                     } else {
                         selectedTab = 2
