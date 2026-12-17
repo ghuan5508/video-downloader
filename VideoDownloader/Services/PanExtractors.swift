@@ -20,7 +20,8 @@ struct PanShare {
     var session: [String: String] = [:]
 }
 
-enum PanPlatform {
+enum PanPlatform: Identifiable {
+    var id: String { displayName }
     case baidu, quark, ali, xunlei, unknown
 
     var displayName: String {

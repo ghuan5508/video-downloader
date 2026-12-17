@@ -11,6 +11,7 @@ struct SettingsView: View {
     @State private var showClearDownloads = false
     @State private var showClearHistory = false
     @State private var showExtensionGuide = false
+    @State private var loginPlatform: PanPlatform?
 
     var body: some View {
         NavigationStack {
@@ -51,13 +52,15 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    cookieField("百度网盘 Cookie", text: $baiduCookie)
-                    cookieField("夸克网盘 Cookie", text: $quarkCookie)
-                    cookieField("阿里云盘 Cookie", text: $aliCookie)
+                    loginRow(.quark, cookie: quarkCookie)
+                    loginRow(.baidu, cookie: baiduCookie)
+                    cookieField("夸克 Cookie（手动填写，一般不用）", text: $quarkCookie)
+                    cookieField("百度 Cookie（手动填写，一般不用）", text: $baiduCookie)
+                    cookieField("阿里云盘 Cookie（手动填写）", text: $aliCookie)
                 } header: {
                     Text("网盘账号（可选）")
                 } footer: {
-                    Text("填自己账号的 Cookie 后，网盘下载按你的账号权限跑：百度 SVIP 满速，非会员依然限速。Cookie 只存在这台手机的 App 里，不会上传。获取方法：电脑浏览器登录网盘网页版，按 F12 打开开发者工具，在网络请求里复制 Cookie 整段粘贴过来。不填也能用，只是按游客权限下载。")
+                    Text("不用电脑：点上面的登录，在官方页面用手机号或扫码登录一次，App 会自动记住登录状态，之后网盘下载按你的账号权限跑。百度 SVIP 满速，非会员依然限速；夸克免费账号也能下。登录信息只存在这台手机的 App 里，不会上传。不登录也能用，只是按游客权限下载，大文件可能被拦。")
                 }
 
                 Section("支持范围") {
@@ -92,6 +95,16 @@ struct SettingsView: View {
             .onAppear { refreshSize() }
             .sheet(isPresented: $showExtensionGuide) {
                 extensionGuide
+            }
+            .sheet(item: $loginPlatform) { platform in
+                PanLoginView(platform: platform) { cookie in
+                    switch platform {
+                    case .quark: quarkCookie = cookie
+                    case .baidu: baiduCookie = cookie
+                    case .ali: aliCookie = cookie
+                    case .xunlei, .unknown: break
+                    }
+                }
             }
             .confirmationDialog("清除已完成任务与文件？",
                                 isPresented: $showClearDownloads,
@@ -159,6 +172,23 @@ struct SettingsView: View {
                 .clipShape(Circle())
             Text(text)
                 .font(.subheadline)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func loginRow(_ platform: PanPlatform, cookie: String) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(platform.displayName)
+                Text(cookie.isEmpty ? "未登录，按游客权限下载" : "已登录，按账号权限下载")
+                    .font(.caption)
+                    .foregroundColor(cookie.isEmpty ? .secondary : .green)
+            }
+            Spacer()
+            Button(cookie.isEmpty ? "登录" : "重新登录") {
+                loginPlatform = platform
+            }
+            .buttonStyle(.bordered)
         }
         .padding(.vertical, 2)
     }

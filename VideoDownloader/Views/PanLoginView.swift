@@ -1,0 +1,123 @@
+import SwiftUI
+import WebKit
+
+/// In-app web login for pan accounts: the user logs in on the official
+/// page inside a WKWebView, and the app captures the session cookies
+/// from the web view's cookie store. No computer needed.
+struct PanLoginView: View {
+    let platform: PanPlatform
+    let onCaptured: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var captured = false
+
+    private var loginURL: URL {
+        switch platform {
+        case .quark: return URL(string: "https://pan.quark.cn/")!
+        case .baidu: return URL(string: "https://pan.baidu.com/")!
+        case .ali: return URL(string: "https://www.alipan.com/")!
+        case .xunlei, .unknown: return URL(string: "https://pan.xunlei.com/")!
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            PanLoginWebView(platform: platform, url: loginURL) { cookie in
+                guard !captured else { return }
+                captured = true
+                onCaptured(cookie)
+                dismiss()
+            }
+            .ignoresSafeArea(edges: .bottom)
+            .navigationTitle("登录\(platform.displayName)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct PanLoginWebView: UIViewRepresentable {
+    let platform: PanPlatform
+    let url: URL
+    let onCaptured: (String) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(platform: platform, onCaptured: onCaptured)
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        let webView = WKWebView(frame: .zero, configuration: config)
+        // Desktop UA so the full login page (QR / SMS) shows instead of
+        // an "open the app" promotion.
+        webView.customUserAgent = HTTP.desktopUA
+        webView.navigationDelegate = context.coordinator
+        webView.load(URLRequest(url: url))
+        context.coordinator.startPolling(webView: webView)
+        return webView
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.stopPolling()
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        private let platform: PanPlatform
+        private let onCaptured: (String) -> Void
+        private var timer: Timer?
+        private var finished = false
+
+        init(platform: PanPlatform, onCaptured: @escaping (String) -> Void) {
+            self.platform = platform
+            self.onCaptured = onCaptured
+        }
+
+        func startPolling(webView: WKWebView) {
+            timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self, weak webView] _ in
+                guard let self, let webView, !self.finished else { return }
+                webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+                    self.check(cookies: cookies)
+                }
+            }
+        }
+
+        func stopPolling() {
+            timer?.invalidate()
+            timer = nil
+        }
+
+        private func check(cookies: [HTTPCookie]) {
+            let domainKeyword: String
+            let requiredNames: [String]
+            switch platform {
+            case .quark:
+                domainKeyword = "quark.cn"
+                requiredNames = ["__pus", "__puus"]
+            case .baidu:
+                domainKeyword = "baidu.com"
+                requiredNames = ["BDUSS"]
+            case .ali:
+                domainKeyword = "alipan.com"
+                requiredNames = ["refresh_token"]
+            case .xunlei, .unknown:
+                domainKeyword = "xunlei.com"
+                requiredNames = ["sessionid"]
+            }
+            let relevant = cookies.filter { $0.domain.contains(domainKeyword) }
+            let names = Set(relevant.map(\.name))
+            guard requiredNames.allSatisfy({ names.contains($0) }) else { return }
+            finished = true
+            stopPolling()
+            let cookieString = relevant
+                .map { "\($0.name)=\($0.value)" }
+                .joined(separator: "; ")
+            DispatchQueue.main.async { self.onCaptured(cookieString) }
+        }
+    }
+}
