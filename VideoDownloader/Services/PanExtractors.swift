@@ -24,7 +24,7 @@ struct PanShare {
 
 enum PanPlatform: Identifiable {
     var id: String { displayName }
-    case baidu, quark, ali, xunlei, pan123, lanzou, uc, unknown
+    case baidu, quark, ali, xunlei, pan123, lanzou, uc, tianyi, ctfile, yidong, guangya, unknown
 
     var displayName: String {
         switch self {
@@ -35,6 +35,10 @@ enum PanPlatform: Identifiable {
         case .pan123: return "123云盘"
         case .lanzou: return "蓝奏云"
         case .uc: return "UC网盘"
+        case .tianyi: return "天翼云盘"
+        case .ctfile: return "城通网盘"
+        case .yidong: return "移动云盘"
+        case .guangya: return "光鸭云盘"
         case .unknown: return "网盘"
         }
     }
@@ -49,6 +53,10 @@ enum PanPlatform: Identifiable {
             || host.contains("123865.com") || host.contains("123592.com") { return .pan123 }
         if host.contains("lanzou") || host.contains("lanzoup.com") { return .lanzou }
         if host.contains("drive.uc.cn") { return .uc }
+        if host.contains("189.cn") { return .tianyi }
+        if host.contains("ctfile") { return .ctfile }
+        if host.contains("139.com") { return .yidong }
+        if host.contains("guangyapan.com") { return .guangya }
         return .unknown
     }
 
@@ -69,7 +77,7 @@ enum PanCookies {
         case .ali: key = "aliCookie"
         case .uc: key = "ucCookie"
         case .pan123: key = "pan123Cookie"
-        case .xunlei, .lanzou, .unknown: return false
+        case .xunlei, .lanzou, .tianyi, .ctfile, .yidong, .guangya, .unknown: return false
         }
         let value = UserDefaults.standard.string(forKey: key) ?? ""
         return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -115,10 +123,16 @@ enum PanExtractor {
             return try await LanzouPan.parse(url: url, passcode: passcode)
         case .uc:
             return try await UCPan.parse(url: url, passcode: passcode)
+        case .tianyi:
+            return try await TianyiPan.parse(url: url, passcode: passcode)
+        case .ctfile:
+            return try await CtfilePan.parse(url: url, passcode: passcode)
+        case .yidong, .guangya:
+            throw ExtractError.message("移动云盘/光鸭云盘分享接口需要登录态签名，暂时没适配。可以先把文件转存到夸克/123再分享出来下")
         case .xunlei:
             throw ExtractError.message("迅雷云盘分享必须登录账号才能解析，暂时不支持。可以先把文件转存到夸克/阿里再分享出来下")
         case .unknown:
-            throw ExtractError.message("没认出这个网盘链接。目前支持百度、夸克、阿里、123、蓝奏、UC 网盘的分享链接")
+            throw ExtractError.message("没认出这个网盘链接。目前支持百度、夸克、阿里、123、蓝奏、UC、天翼、城通网盘的分享链接")
         }
     }
 
@@ -134,6 +148,8 @@ enum PanExtractor {
             return try await Pan123.list(share: share, parentID: folder.id)
         case .uc:
             return try await UCPan.list(share: share, parentID: folder.id)
+        case .tianyi:
+            return try await TianyiPan.list(share: share, parentID: folder.id)
         default:
             return []
         }
@@ -154,6 +170,10 @@ enum PanExtractor {
             return try await LanzouPan.download(share: share, file: file)
         case .uc:
             return try await UCPan.download(share: share, file: file)
+        case .tianyi:
+            return try await TianyiPan.download(share: share, file: file)
+        case .ctfile:
+            return try await CtfilePan.download(share: share, file: file)
         default:
             throw ExtractError.message("不支持这个网盘")
         }
@@ -828,5 +848,154 @@ enum SpeedProbe {
         let elapsed = Date().timeIntervalSince(start)
         guard received > 0, elapsed > 0.05 else { return nil }
         return Double(received) / elapsed
+    }
+}
+
+/// 天翼云盘 share API.
+enum TianyiPan {
+    static var headers: [String: String] {
+        ["Referer": "https://cloud.189.cn/",
+         "User-Agent": HTTP.desktopUA,
+         "Accept": "application/json;charset=UTF-8"]
+    }
+
+    static func shareCode(from url: URL) -> String? {
+        if let query = url.query,
+           let range = query.range(of: "code=") {
+            let rest = query[range.upperBound...]
+            return String(rest.split(separator: "&").first ?? "")
+        }
+        let parts = url.path.split(separator: "/").map(String.init)
+        if let index = parts.firstIndex(of: "t"), index + 1 < parts.count {
+            return parts[index + 1]
+        }
+        return parts.last
+    }
+
+    static func parse(url: URL, passcode: String) async throws -> PanShare {
+        guard let code = shareCode(from: url) else {
+            throw ExtractError.message("天翼云盘链接不对")
+        }
+        let infoURL = URL(string: "https://cloud.189.cn/api/open/share/getShareInfoByCodeV2.action?shareCode=\(code)&accessCode=\(passcode)")!
+        let (data, _) = try await HTTP.data(for: infoURL, headers: headers)
+        guard let json = HTTP.jsonObject(data),
+              (json["res_code"] as? Int) == 0,
+              let shareID = json["shareId"] as? NSNumber else {
+            let message = HTTP.jsonObject(data)?["res_message"] as? String
+            throw ExtractError.message("天翼云盘解析失败：\(message ?? "提取码不对或链接已失效")")
+        }
+        var share = PanShare(
+            sourceName: "天翼云盘",
+            title: (json["fileName"] as? String) ?? "天翼分享",
+            pageURL: url, files: [],
+            session: ["share_id": "\(shareID.int64Value)", "pwd": passcode,
+                      "root_id": "\((json["fileId"] as? NSNumber)?.int64Value ?? 0)",
+                      "root_name": (json["fileName"] as? String) ?? "天翼分享",
+                      "root_size": "\((json["fileSize"] as? NSNumber)?.int64Value ?? 0)",
+                      "root_folder": ((json["isFolder"] as? Bool) ?? false) ? "1" : "0"])
+        let files: [PanFile]
+        if share.session["root_folder"] == "1" {
+            files = try await list(share: share, parentID: share.session["root_id"] ?? "0")
+        } else {
+            files = [PanFile(
+                id: share.session["root_id"] ?? "0",
+                name: share.session["root_name"] ?? "天翼文件",
+                sizeBytes: Int64(share.session["root_size"] ?? "0") ?? 0,
+                isFolder: false)]
+        }
+        share = PanShare(
+            sourceName: share.sourceName, title: share.title,
+            pageURL: url, files: files, session: share.session)
+        return share
+    }
+
+    static func list(share: PanShare, parentID: String) async throws -> [PanFile] {
+        let shareID = share.session["share_id"] ?? ""
+        let pwd = share.session["pwd"] ?? ""
+        let listURL = URL(string: "https://cloud.189.cn/api/open/share/listShareDir.action?shareId=\(shareID)&fileId=\(parentID)&accessCode=\(pwd)&isFolder=true&orderBy=lastOpTime&order=DESC&pageNum=1&pageSize=100")!
+        let (data, _) = try await HTTP.data(for: listURL, headers: headers)
+        guard let json = HTTP.jsonObject(data),
+              let fileListAO = json["fileListAO"] as? [String: Any],
+              let list = fileListAO["fileList"] as? [[String: Any]] else {
+            throw ExtractError.message("天翼云盘文件列表获取失败，稍后再试")
+        }
+        return list.map { item in
+            PanFile(
+                id: "\((item["id"] as? NSNumber)?.int64Value ?? 0)",
+                name: (item["name"] as? String) ?? "未命名",
+                sizeBytes: (item["size"] as? NSNumber)?.int64Value ?? 0,
+                isFolder: (item["isFolder"] as? Bool) ?? false,
+                parentID: parentID
+            )
+        }
+    }
+
+    static func download(share: PanShare, file: PanFile) async throws -> (URL, [String: String]) {
+        let shareID = share.session["share_id"] ?? ""
+        let pwd = share.session["pwd"] ?? ""
+        let apiURL = URL(string: "https://cloud.189.cn/api/open/share/getShareDownloadUrl.action?fileId=\(file.id)&shareId=\(shareID)&accessCode=\(pwd)")!
+        let (data, _) = try await HTTP.data(for: apiURL, headers: headers)
+        guard let json = HTTP.jsonObject(data),
+              let raw = json["fileDownloadUrl"] as? String,
+              let url = URL(string: raw) else {
+            let message = HTTP.jsonObject(data)?["res_message"] as? String
+            throw ExtractError.message("天翼云盘没给下载地址：\(message ?? "稍后再试")")
+        }
+        return (url, headers)
+    }
+}
+
+/// 城通网盘 share page + webapi.
+enum CtfilePan {
+    static var headers: [String: String] {
+        ["Referer": "https://www.ctfile.com/", "User-Agent": HTTP.desktopUA]
+    }
+
+    /// ctfile links look like /f/{uid}-{fid}-{chk} or /file/{uid}-{fid}-{chk}
+    static func parts(from url: URL) -> (uid: String, fid: String, chk: String)? {
+        let segments = url.path.split(separator: "/").map(String.init)
+        guard let last = segments.last else { return nil }
+        let pieces = last.split(separator: "-").map(String.init)
+        guard pieces.count >= 3 else { return nil }
+        return (pieces[0], pieces[1], pieces[2])
+    }
+
+    static func parse(url: URL, passcode: String) async throws -> PanShare {
+        guard let parts = parts(from: url) else {
+            throw ExtractError.message("城通网盘链接不对")
+        }
+        let (data, _) = try await HTTP.data(for: url, headers: headers)
+        let html = String(decoding: data, as: UTF8.self)
+        var name = "城通文件"
+        if let title = LanzouPan.firstMatch("<title>([^<]+)</title>", in: html) {
+            name = title.replacingOccurrences(of: " - 城通网盘", with: "")
+                .trimmingCharacters(in: .whitespaces)
+        }
+        let file = PanFile(
+            id: parts.fid, name: name, sizeBytes: 0, isFolder: false,
+            token: "\(parts.uid)|\(parts.chk)")
+        return PanShare(
+            sourceName: "城通网盘", title: name, pageURL: url,
+            files: [file], session: ["pwd": passcode])
+    }
+
+    static func download(share: PanShare, file: PanFile) async throws -> (URL, [String: String]) {
+        let pieces = file.token.split(separator: "|").map(String.init)
+        let uid = pieces.first ?? ""
+        let chk = pieces.count > 1 ? pieces[1] : ""
+        let pwd = share.session["pwd"] ?? ""
+        var apiText = "https://webapi.ctfile.com/get_file_url.php?uid=\(uid)&fid=\(file.id)&file_chk=\(chk)&app=0&acheck=1&rd=\(Int(Date().timeIntervalSince1970))"
+        if !pwd.isEmpty {
+            apiText += "&passcode=\(pwd)"
+        }
+        let (data, _) = try await HTTP.data(for: URL(string: apiText)!, headers: headers)
+        guard let json = HTTP.jsonObject(data),
+              (json["code"] as? Int) == 200,
+              let raw = json["downurl"] as? String,
+              let url = URL(string: raw) else {
+            let message = HTTP.jsonObject(data)?["message"] as? String
+            throw ExtractError.message("城通网盘没给下载地址：\(message ?? "提取码不对或链接已失效")")
+        }
+        return (url, headers)
     }
 }

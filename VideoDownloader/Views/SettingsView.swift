@@ -60,11 +60,14 @@ struct SettingsView: View {
                         loginRow(.baidu, cookie: baiduCookie)
                         loginRow(.uc, cookie: ucCookie)
                         loginRow(.pan123, cookie: pan123Cookie)
-                        cookieField("夸克 Cookie（手动填写，一般不用）", text: $quarkCookie)
-                        cookieField("百度 Cookie（手动填写，一般不用）", text: $baiduCookie)
-                        cookieField("阿里云盘 Cookie（手动填写）", text: $aliCookie)
-                        cookieField("UC Cookie（手动填写，一般不用）", text: $ucCookie)
-                        cookieField("123 Cookie（手动填写，一般不用）", text: $pan123Cookie)
+                        DisclosureGroup("手动填写 Cookie（一般不用）") {
+                            cookieField("夸克 Cookie", text: $quarkCookie)
+                            cookieField("百度 Cookie", text: $baiduCookie)
+                            cookieField("阿里云盘 Cookie", text: $aliCookie)
+                            cookieField("UC Cookie", text: $ucCookie)
+                            cookieField("123 Cookie", text: $pan123Cookie)
+                        }
+                        .font(.subheadline)
                     }
                 } footer: {
                     Text("不用电脑：点上面的登录，在官方页面用手机号或扫码登录一次，App 会自动记住登录状态，之后网盘下载按你的账号权限跑。百度 SVIP 满速，非会员依然限速；夸克免费账号也能下。登录信息只存在这台手机的 App 里，不会上传。不登录也能用，只是按游客权限下载，大文件可能被拦。")
@@ -85,6 +88,9 @@ struct SettingsView: View {
                     supportRow("123云盘", detail: "分享链接解析下载", ok: true)
                     supportRow("蓝奏云", detail: "分享链接解析下载", ok: true)
                     supportRow("UC网盘", detail: "分享链接解析下载", ok: true)
+                    supportRow("天翼云盘", detail: "分享链接解析下载", ok: true)
+                    supportRow("城通网盘", detail: "分享链接解析下载", ok: true)
+                    supportRow("迅雷/移动/光鸭", detail: "分享需登录签名，暂未适配", ok: false)
                     supportRow("视频直链", detail: "mp4 / mov / m3u8 等", ok: true)
                     supportRow("任意网站", detail: "内置浏览器嗅探，加密流除外", ok: true)
                 }
@@ -114,7 +120,7 @@ struct SettingsView: View {
                     case .ali: aliCookie = cookie
                     case .uc: ucCookie = cookie
                     case .pan123: pan123Cookie = cookie
-                    case .xunlei, .lanzou, .unknown: break
+                    case .xunlei, .lanzou, .tianyi, .ctfile, .yidong, .guangya, .unknown: break
                     }
                 }
             }

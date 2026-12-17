@@ -67,7 +67,7 @@ struct PanView: View {
                 Text("粘贴网盘分享链接，选文件下载")
                     .font(.headline)
                     .foregroundColor(.white)
-                Text("百度 · 夸克 · 阿里 · 123 · 蓝奏 · UC")
+                Text("百度 · 夸克 · 阿里 · 123 · 蓝奏 · UC · 天翼 · 城通")
                     .font(.subheadline)
                     .foregroundColor(.white.opacity(0.85))
             }

@@ -17,7 +17,8 @@ struct PanLoginView: View {
         case .ali: return URL(string: "https://www.alipan.com/")!
         case .uc: return URL(string: "https://drive.uc.cn/")!
         case .pan123: return URL(string: "https://www.123pan.com/")!
-        case .xunlei, .lanzou, .unknown: return URL(string: "https://pan.xunlei.com/")!
+        case .tianyi: return URL(string: "https://cloud.189.cn/")!
+        case .xunlei, .lanzou, .ctfile, .yidong, .guangya, .unknown: return URL(string: "https://pan.xunlei.com/")!
         }
     }
 
@@ -113,7 +114,10 @@ private struct PanLoginWebView: UIViewRepresentable {
             case .pan123:
                 domainKeyword = "123pan.com"
                 requiredNames = ["Authorization"]
-            case .xunlei, .lanzou, .unknown:
+            case .tianyi:
+                domainKeyword = "189.cn"
+                requiredNames = ["COOKIE_LOGIN_USER"]
+            case .xunlei, .lanzou, .ctfile, .yidong, .guangya, .unknown:
                 domainKeyword = "xunlei.com"
                 requiredNames = ["sessionid"]
             }
