@@ -133,9 +133,11 @@ enum PanExtractor {
 
 /// Quark drive share API.
 enum QuarkPan {
+    static let electronUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.12-a038f7b798 Safari/537.36 Channel/pckk_other_ch"
+
     static var headers: [String: String] {
         PanCookies.applying(
-            ["Referer": "https://pan.quark.cn/", "User-Agent": HTTP.desktopUA],
+            ["Referer": "https://pan.quark.cn/", "User-Agent": electronUA],
             platform: .quark)
     }
 
@@ -182,28 +184,60 @@ enum QuarkPan {
                 id: (item["fid"] as? String) ?? UUID().uuidString,
                 name: (item["file_name"] as? String) ?? "未命名",
                 sizeBytes: (item["size"] as? NSNumber)?.int64Value ?? 0,
-                isFolder: (item["dir"] as? Bool) ?? ((item["file_type"] as? Int) == 0)
+                isFolder: (item["dir"] as? Bool) ?? ((item["file_type"] as? Int) == 0),
+                token: (item["share_fid_token"] as? String) ?? ""
             )
         }
     }
 
     static func download(share: PanShare, file: PanFile) async throws -> (URL, [String: String]) {
-        let downloadURL = URL(string: "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/download?pr=ucpro&fr=pc")!
-        let json = try await PanExtractor.jsonPost(
-            url: downloadURL,
-            body: [
-                "fids": [file.id],
-                "pwd_id": share.session["pwd_id"] ?? "",
-                "stoken": share.session["stoken"] ?? ""
-            ],
-            headers: headers)
+        // file/download with share credentials: guest route for small
+        // files, account route when the user filled in their cookie.
+        let apiURL = URL(string: "https://drive-pc.quark.cn/1/clouddrive/file/download?pr=ucpro&fr=pc&sys=win32&ve=3.23.2")!
+        let body: [String: Any] = [
+            "fids": [file.id],
+            "fids_token": [file.token],
+            "pwd_id": share.session["pwd_id"] ?? "",
+            "stoken": share.session["stoken"] ?? "",
+            "speedup_session": "",
+            "token": ""
+        ]
+        let bodyData = try JSONSerialization.data(withJSONObject: body)
+        var requestHeaders = headers
+        requestHeaders["Content-Type"] = "application/json"
+        let (data, response) = try await HTTP.post(
+            for: apiURL, body: bodyData,
+            contentType: "application/json", headers: requestHeaders)
+        guard let json = HTTP.jsonObject(data) else {
+            throw ExtractError.message("夸克没返回数据，稍后再试")
+        }
+        let code = json["code"] as? Int ?? 0
+        if code != 0 {
+            switch code {
+            case 23018:
+                throw ExtractError.message("这个文件太大，游客下不了。去设置里填你夸克账号的 Cookie 再下，或者先转存到自己网盘")
+            case 31001:
+                throw ExtractError.message("夸克要求登录才能下载。去设置里填你夸克账号的 Cookie（免费账号就行）再试")
+            default:
+                let message = json["message"] as? String
+                throw ExtractError.message("夸克没给下载地址：\(message ?? "错误码 \(code)")")
+            }
+        }
         guard let list = json["data"] as? [[String: Any]],
               let raw = list.first?["download_url"] as? String,
               let url = URL(string: raw) else {
-            let message = json["message"] as? String
-            throw ExtractError.message("夸克没给下载地址：\(message ?? "可能需要登录夸克账号")")
+            throw ExtractError.message("夸克没给下载地址，稍后再试")
         }
-        return (url, headers)
+        // The CDN checks the cookie bound to this response (__pugs for
+        // guests, account cookie otherwise).
+        var downloadHeaders = headers
+        if let httpResponse = response as? HTTPURLResponse,
+           let setCookie = httpResponse.value(forHTTPHeaderField: "Set-Cookie"),
+           let pugs = setCookie.split(separator: ";").first,
+           pugs.hasPrefix("__pugs=") {
+            downloadHeaders["Cookie"] = String(pugs)
+        }
+        return (url, downloadHeaders)
     }
 }
 

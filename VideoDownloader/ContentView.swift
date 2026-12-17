@@ -7,7 +7,7 @@ struct ContentView: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             HomeView(selectedTab: $selectedTab)
-                .tabItem { Label("解析", systemImage: "link") }
+                .tabItem { Label("视频", systemImage: "play.rectangle.fill") }
                 .tag(0)
             PanView(selectedTab: $selectedTab)
                 .tabItem { Label("网盘", systemImage: "externaldrive.fill.badge.icloud") }
