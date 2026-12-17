@@ -163,6 +163,12 @@ enum BilibiliExtractor {
             self.fetchedAt = Date()
         }
 
+        func invalidate() {
+            cookie = nil
+            mixinKey = nil
+            fetchedAt = nil
+        }
+
         func current() -> (cookie: String, mixinKey: String)? {
             guard let cookie, let mixinKey, let fetchedAt,
                   Date().timeIntervalSince(fetchedAt) < 3600 else {
@@ -242,7 +248,20 @@ enum BilibiliExtractor {
         var headers = baseHeaders
         headers["Cookie"] = session.cookie
         let (data, _) = try await HTTP.data(for: url, headers: headers)
-        guard let json = HTTP.jsonObject(data), json["code"] is Int else {
+        if let json = HTTP.jsonObject(data), json["code"] is Int {
+            return json
+        }
+        // Likely 412 risk control with a stale session: refresh once.
+        await cache.invalidate()
+        let fresh = try await self.session()
+        let retryQuery = signedQuery(params, mixinKey: fresh.mixinKey)
+        guard let retryURL = URL(string: "\(base)?\(retryQuery)") else {
+            throw ExtractError.message("B站接口没返回数据，稍后再试")
+        }
+        var retryHeaders = baseHeaders
+        retryHeaders["Cookie"] = fresh.cookie
+        let (retryData, _) = try await HTTP.data(for: retryURL, headers: retryHeaders)
+        guard let json = HTTP.jsonObject(retryData), json["code"] is Int else {
             throw ExtractError.message("B站接口没返回数据，稍后再试")
         }
         return json

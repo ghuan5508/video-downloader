@@ -445,9 +445,22 @@ enum TwitterExtractor {
             throw ExtractError.message("没认出 X 帖子链接，确认链接里有 /status/ 和数字 ID")
         }
         let token = syndicationToken(id: id)
-        let api = URL(string: "https://cdn.syndication.twimg.com/tweet-result?id=\(id)&lang=zh&token=\(token)")!
-        let (data, _) = try await HTTP.data(for: api, headers: headers)
-        guard let json = HTTP.jsonObject(data) else {
+        var json: [String: Any]? = nil
+        let attempts: [(lang: String, ua: String)] = [
+            ("zh", HTTP.desktopUA),
+            ("en", HTTP.mobileUA),
+        ]
+        for attempt in attempts {
+            let api = URL(string: "https://cdn.syndication.twimg.com/tweet-result?id=\(id)&lang=\(attempt.lang)&token=\(token)")!
+            if let (data, _) = try? await HTTP.data(
+                for: api, headers: ["User-Agent": attempt.ua]),
+               let parsed = HTTP.jsonObject(data),
+               parsed["mediaDetails"] != nil {
+                json = parsed
+                break
+            }
+        }
+        guard let json else {
             throw ExtractError.message("X 解析失败，帖子可能已删除或设为私密")
         }
         var formats: [VideoFormat] = []
@@ -618,13 +631,22 @@ enum TikTokExtractor {
 /// download (see DownloadManager.mergeAudio). Needs a network route
 /// that can reach YouTube (VPN) from mainland China.
 enum YouTubeExtractor {
-    static var headers: [String: String] {
-        [
-            "User-Agent": "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-            "X-YouTube-Client-Name": "28",
-            "X-YouTube-Client-Version": "1.65.10"
-        ]
-    }
+    /// Innertube clients tried in order. ANDROID_VR started returning
+    /// LOGIN_REQUIRED (bot check) for some videos; IOS/ANDROID clients
+    /// still return direct URLs for the same video.
+    private static let clients: [(name: String, version: String, id: String, ua: String, extra: [String: Any])] = [
+        ("IOS", "20.10.4", "5",
+         "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)",
+         ["deviceMake": "Apple", "deviceModel": "iPhone16,2",
+          "osName": "iOS", "osVersion": "18.3.2.22D82"]),
+        ("ANDROID", "20.10.38", "3",
+         "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+         ["osName": "Android", "osVersion": "14", "androidSdkVersion": 34]),
+        ("ANDROID_VR", "1.65.10", "28",
+         "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+         ["deviceMake": "Oculus", "deviceModel": "Quest 3",
+          "androidSdkVersion": 32, "osName": "Android", "osVersion": "12L"]),
+    ]
 
     static func extract(url: URL) async throws -> VideoInfo {
         let text = url.absoluteString
@@ -634,40 +656,50 @@ enum YouTubeExtractor {
         guard let id = videoID else {
             throw ExtractError.message("没认出 YouTube 链接，确认链接完整")
         }
-        let body: [String: Any] = [
-            "context": ["client": [
-                "clientName": "ANDROID_VR",
-                "clientVersion": "1.65.10",
-                "deviceMake": "Oculus",
-                "deviceModel": "Quest 3",
-                "androidSdkVersion": 32,
-                "osName": "Android",
-                "osVersion": "12L",
+        var json: [String: Any]? = nil
+        var lastReason: String? = nil
+        for client in clients {
+            var clientDict: [String: Any] = [
+                "clientName": client.name,
+                "clientVersion": client.version,
                 "hl": "zh-CN",
                 "gl": "US"
-            ]],
-            "videoId": id,
-            "contentCheckOk": true,
-            "racyCheckOk": true
-        ]
-        let bodyData = try JSONSerialization.data(withJSONObject: body)
-        let api = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")!
-        var requestHeaders = headers
-        requestHeaders["Content-Type"] = "application/json"
-        let (data, _) = try await HTTP.post(
-            for: api, body: bodyData,
-            contentType: "application/json",
-            headers: requestHeaders, timeout: 30)
-        guard let json = HTTP.jsonObject(data) else {
-            throw ExtractError.message("YouTube 解析失败，确认代理开着且能打开 YouTube")
-        }
-        let status = (json["playabilityStatus"] as? [String: Any])?["status"] as? String
-        if status != "OK" {
-            let reason = (json["playabilityStatus"] as? [String: Any])?["reason"] as? String
-            if status == "LOGIN_REQUIRED" {
-                throw ExtractError.message("这个视频需要登录或有年龄限制，暂时下不了")
+            ]
+            for (key, value) in client.extra { clientDict[key] = value }
+            let body: [String: Any] = [
+                "context": ["client": clientDict],
+                "videoId": id,
+                "contentCheckOk": true,
+                "racyCheckOk": true
+            ]
+            guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else {
+                continue
             }
-            throw ExtractError.message("YouTube 播放不了这个视频：\(reason ?? status ?? "未知原因")")
+            let api = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")!
+            let requestHeaders = [
+                "User-Agent": client.ua,
+                "X-YouTube-Client-Name": client.id,
+                "X-YouTube-Client-Version": client.version,
+                "Content-Type": "application/json"
+            ]
+            guard let (data, _) = try? await HTTP.post(
+                for: api, body: bodyData,
+                contentType: "application/json",
+                headers: requestHeaders, timeout: 30),
+                  let parsed = HTTP.jsonObject(data) else {
+                continue
+            }
+            let status = (parsed["playabilityStatus"] as? [String: Any])?["status"] as? String
+            if status == "OK", parsed["streamingData"] != nil {
+                json = parsed
+                break
+            }
+            lastReason = (parsed["playabilityStatus"] as? [String: Any])?["reason"] as? String
+                ?? status
+        }
+        guard let json else {
+            throw ExtractError.message(
+                "YouTube 解析失败（\(lastReason ?? "确认代理开着且能打开 YouTube")）。换个代理节点再试")
         }
         guard let streaming = json["streamingData"] as? [String: Any] else {
             throw ExtractError.message("YouTube 没返回下载地址，稍后再试")
