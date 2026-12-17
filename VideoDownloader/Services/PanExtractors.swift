@@ -633,6 +633,16 @@ enum Pan123 {
 
 /// 蓝奏云 share page scraping (single file / password file).
 enum LanzouPan {
+    static func firstMatch(_ pattern: String, in text: String, group: Int = 1) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              group < match.numberOfRanges,
+              let range = Range(match.range(at: group), in: text) else {
+            return nil
+        }
+        return String(text[range])
+    }
+
     static var headers: [String: String] {
         ["Referer": "https://www.lanzou.com/", "User-Agent": HTTP.desktopUA]
     }
@@ -641,12 +651,12 @@ enum LanzouPan {
         let (data, _) = try await HTTP.data(for: url, headers: headers)
         let html = String(decoding: data, as: UTF8.self)
         var name = "蓝奏云文件"
-        if let title = HTTP.firstMatch("<title>([^<]+)</title>", in: html, group: 1) {
+        if let title = firstMatch("<title>([^<]+)</title>", in: html, group: 1) {
             name = title.replacingOccurrences(of: " - 蓝奏云", with: "")
                 .trimmingCharacters(in: .whitespaces)
         }
         var size: Int64 = 0
-        if let sizeText = HTTP.firstMatch("文件大小：</span>([^<]+)", in: html, group: 1) {
+        if let sizeText = firstMatch("文件大小：</span>([^<]+)", in: html, group: 1) {
             size = parseSize(sizeText)
         }
         let file = PanFile(id: url.absoluteString, name: name, sizeBytes: size, isFolder: false)
@@ -661,17 +671,17 @@ enum LanzouPan {
         let (data, _) = try await HTTP.data(for: pageURL, headers: headers)
         var html = String(decoding: data, as: UTF8.self)
         // Non-password files hide the real page in an iframe.
-        if let iframe = HTTP.firstMatch("src=\"(/[^\"]+)\"[^>]*name=\"n_down\"", in: html, group: 1)
-            ?? HTTP.firstMatch("<iframe[^>]+src=\"([^\"]+)\"", in: html, group: 1) {
+        if let iframe = firstMatch("src=\"(/[^\"]+)\"[^>]*name=\"n_down\"", in: html, group: 1)
+            ?? firstMatch("<iframe[^>]+src=\"([^\"]+)\"", in: html, group: 1) {
             let iframeURL = iframe.hasPrefix("http")
                 ? URL(string: iframe)!
                 : URL(string: "https://\(host)\(iframe)")!
             let (iframeData, _) = try await HTTP.data(for: iframeURL, headers: headers)
             html = String(decoding: iframeData, as: UTF8.self)
         }
-        guard let sign = HTTP.firstMatch("'sign':'([^']+)'", in: html, group: 1)
-            ?? HTTP.firstMatch("var sign = '([^']+)'", in: html, group: 1)
-            ?? HTTP.firstMatch("sign = '([^']+)'", in: html, group: 1) else {
+        guard let sign = firstMatch("'sign':'([^']+)'", in: html, group: 1)
+            ?? firstMatch("var sign = '([^']+)'", in: html, group: 1)
+            ?? firstMatch("sign = '([^']+)'", in: html, group: 1) else {
             throw ExtractError.message("蓝奏云解析失败，链接可能已失效")
         }
         var bodyText = "action=downprocess&sign=\(sign)&ves=1"
