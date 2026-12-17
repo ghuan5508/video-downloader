@@ -1,4 +1,4 @@
-软件及下面网站全由ai完成
+软件及下面文字全由ai完成
 
 # 万能下载 VideoDownloader
 
