@@ -1,0 +1,621 @@
+import Foundation
+import Photos
+
+/// Owns download tasks and parse history. Persisted as JSON in Documents
+/// so tasks survive app restarts (interrupted ones come back as paused).
+@MainActor
+final class DownloadManager: ObservableObject {
+    @Published private(set) var items: [DownloadItem] = []
+    @Published private(set) var history: [HistoryEntry] = []
+
+    private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var lastProgressReport: [UUID: Date] = [:]
+    private var lastProgressBytes: [UUID: Int64] = [:]
+    private let itemsFile: URL
+    private let historyFile: URL
+
+    init() {
+        let docs = Helpers.documentsDirectory
+        itemsFile = docs.appendingPathComponent("downloads.json")
+        historyFile = docs.appendingPathComponent("history.json")
+        load()
+    }
+
+    var activeCount: Int {
+        items.filter { $0.isActive }.count
+    }
+
+    // MARK: - Persistence
+
+    private func load() {
+        if let data = try? Data(contentsOf: itemsFile),
+           let decoded = try? JSONDecoder().decode([DownloadItem].self, from: data) {
+            items = decoded.map { item in
+                var copy = item
+                if copy.state == .downloading || copy.state == .waiting {
+                    copy.state = .paused
+                    copy.speedBytesPerSecond = 0
+                }
+                return copy
+            }
+        }
+        if let data = try? Data(contentsOf: historyFile),
+           let decoded = try? JSONDecoder().decode([HistoryEntry].self, from: data) {
+            history = decoded
+        }
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(items) {
+            try? data.write(to: itemsFile, options: .atomic)
+        }
+        if let data = try? JSONEncoder().encode(history) {
+            try? data.write(to: historyFile, options: .atomic)
+        }
+    }
+
+    // MARK: - Adding tasks
+
+    /// Returns a message to show the user, or nil when the task was added.
+    func add(info: VideoInfo, format: VideoFormat) -> String? {
+        let duplicate = items.contains { item in
+            item.downloadURLString == format.url.absoluteString
+                && (item.isActive || item.state == .finished || item.state == .paused)
+        }
+        if duplicate {
+            return "这个视频已经在下载列表里了，不用重复下"
+        }
+        if let size = format.sizeBytes, let free = Helpers.freeDiskSpace(), size > free {
+            return "手机空间不够：需要约 \(Helpers.formatBytes(size))，只剩 \(Helpers.formatBytes(free))"
+        }
+        var item = DownloadItem(
+            title: info.title,
+            sourceName: info.sourceName,
+            pageURLString: info.pageURL.absoluteString,
+            downloadURLString: format.url.absoluteString,
+            segmentURLStrings: format.segmentURLs.map { $0.absoluteString },
+            qualityLabel: format.qualityLabel,
+            fileExtension: format.fileExtension,
+            isHLS: format.isHLS,
+            headers: format.headers,
+            totalBytes: format.sizeBytes ?? 0
+        )
+        item.localFileName = uniqueFileName(title: info.title, ext: format.fileExtension)
+        items.insert(item, at: 0)
+        recordHistory(info: info)
+        save()
+        start(id: item.id)
+        return nil
+    }
+
+    private func uniqueFileName(title: String, ext: String) -> String {
+        let base = Helpers.sanitizeFileName(title)
+        var name = "\(base).\(ext)"
+        var counter = 2
+        while FileManager.default.fileExists(
+                atPath: Helpers.downloadsDirectory.appendingPathComponent(name).path)
+            || items.contains(where: { $0.localFileName == name }) {
+            name = "\(base) (\(counter)).\(ext)"
+            counter += 1
+        }
+        return name
+    }
+
+    // MARK: - History
+
+    func recordHistory(info: VideoInfo) {
+        let entry = HistoryEntry(
+            title: info.title,
+            sourceName: info.sourceName,
+            pageURLString: info.pageURL.absoluteString,
+            coverURLString: info.coverURL?.absoluteString
+        )
+        history.removeAll { $0.pageURLString == entry.pageURLString }
+        history.insert(entry, at: 0)
+        if history.count > 100 {
+            history = Array(history.prefix(100))
+        }
+        save()
+    }
+
+    func removeHistory(_ entry: HistoryEntry) {
+        history.removeAll { $0.id == entry.id }
+        save()
+    }
+
+    func clearHistory() {
+        history = []
+        save()
+    }
+
+    // MARK: - Task control
+
+    func start(id: UUID) {
+        guard tasks[id] == nil,
+              let index = items.firstIndex(where: { $0.id == id }) else { return }
+        items[index].state = .downloading
+        items[index].errorMessage = nil
+        save()
+        tasks[id] = Task { [weak self] in
+            await self?.runDownload(id: id)
+        }
+    }
+
+    func pause(id: UUID) {
+        tasks[id]?.cancel()
+        tasks[id] = nil
+        update(id: id) { item in
+            if item.state == .downloading || item.state == .waiting {
+                item.state = .paused
+            }
+            item.speedBytesPerSecond = 0
+        }
+        save()
+    }
+
+    func resume(id: UUID) {
+        start(id: id)
+    }
+
+    func retry(id: UUID) {
+        start(id: id)
+    }
+
+    func cancel(id: UUID) {
+        tasks[id]?.cancel()
+        tasks[id] = nil
+        update(id: id) { item in
+            item.state = .cancelled
+            item.speedBytesPerSecond = 0
+        }
+        save()
+    }
+
+    func delete(id: UUID) {
+        tasks[id]?.cancel()
+        tasks[id] = nil
+        if let item = items.first(where: { $0.id == id }),
+           let name = item.localFileName {
+            try? FileManager.default.removeItem(
+                at: Helpers.downloadsDirectory.appendingPathComponent(name))
+        }
+        items.removeAll { $0.id == id }
+        save()
+    }
+
+    /// Delete finished/cancelled records together with their files.
+    /// Copies already saved to Photos are not affected.
+    func clearFinished() {
+        let ids = items
+            .filter { $0.state == .finished || $0.state == .cancelled }
+            .map { $0.id }
+        for id in ids {
+            delete(id: id)
+        }
+    }
+
+    func fileURL(for item: DownloadItem) -> URL? {
+        guard let name = item.localFileName else { return nil }
+        let url = Helpers.downloadsDirectory.appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// Manual "save to Photos" for a finished item. Returns error text or nil.
+    func saveToPhotos(id: UUID) async -> String? {
+        guard let current = item(id: id), let fileURL = fileURL(for: current) else {
+            return "文件不见了，可能已被删除"
+        }
+        do {
+            try await saveVideoToPhotos(fileURL: fileURL)
+            update(id: id) { $0.savedToPhotos = true }
+            save()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    // MARK: - Internals
+
+    private func item(id: UUID) -> DownloadItem? {
+        items.first { $0.id == id }
+    }
+
+    private func update(id: UUID, _ mutate: (inout DownloadItem) -> Void) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        mutate(&items[index])
+    }
+
+    private func fail(id: UUID, message: String) {
+        update(id: id) { item in
+            item.state = .failed
+            item.errorMessage = message
+            item.speedBytesPerSecond = 0
+        }
+        save()
+    }
+
+    private func reportProgress(id: UUID, downloaded: Int64, total: Int64) {
+        let now = Date()
+        if let last = lastProgressReport[id], now.timeIntervalSince(last) < 0.4 {
+            return
+        }
+        let elapsed = now.timeIntervalSince(lastProgressReport[id] ?? now.addingTimeInterval(-0.5))
+        let previous = lastProgressBytes[id] ?? downloaded
+        let speed = elapsed > 0 ? Double(max(0, downloaded - previous)) / elapsed : 0
+        lastProgressReport[id] = now
+        lastProgressBytes[id] = downloaded
+        update(id: id) { item in
+            item.downloadedBytes = downloaded
+            if total > 0 { item.totalBytes = total }
+            item.speedBytesPerSecond = speed
+        }
+    }
+
+    private func runDownload(id: UUID) async {
+        defer { tasks[id] = nil }
+        guard let current = item(id: id) else { return }
+        do {
+            if current.isHLS {
+                try await downloadHLS(id: id)
+            } else {
+                try await downloadFile(id: id)
+            }
+            try Task.checkCancellation()
+            await finishDownload(id: id)
+        } catch is CancellationError {
+            // pause()/cancel() already set the state.
+            update(id: id) { $0.speedBytesPerSecond = 0 }
+            save()
+        } catch let error as ExtractError {
+            fail(id: id, message: error.errorDescription ?? "下载失败")
+        } catch let error as URLError {
+            if error.code == .cancelled {
+                update(id: id) { $0.speedBytesPerSecond = 0 }
+                save()
+            } else {
+                fail(id: id, message: HTTP.friendly(error))
+            }
+        } catch {
+            fail(id: id, message: "下载失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// Plain file download. Single-file downloads resume with HTTP Range;
+    /// multi-segment downloads append each segment in order.
+    private func downloadFile(id: UUID) async throws {
+        guard let current = item(id: id), let fileName = current.localFileName else { return }
+        let fileURL = Helpers.downloadsDirectory.appendingPathComponent(fileName)
+        let urlStrings = current.segmentURLStrings.isEmpty
+            ? [current.downloadURLString]
+            : current.segmentURLStrings
+        let singleFile = urlStrings.count == 1
+
+        var existingBytes = fileSize(at: fileURL)
+        if !singleFile && existingBytes > 0 {
+            try? FileManager.default.removeItem(at: fileURL)
+            existingBytes = 0
+        }
+        var downloaded = existingBytes
+        update(id: id) { $0.downloadedBytes = downloaded }
+
+        for (segmentIndex, urlString) in urlStrings.enumerated() {
+            try Task.checkCancellation()
+            guard let url = URL(string: urlString) else {
+                throw ExtractError.message("下载地址无效，重新解析一次试试")
+            }
+            var request = URLRequest(url: url, timeoutInterval: 60)
+            for (key, value) in current.headers {
+                request.setValue(value, forHTTPHeaderField: key)
+            }
+            if request.value(forHTTPHeaderField: "User-Agent") == nil {
+                request.setValue(HTTP.desktopUA, forHTTPHeaderField: "User-Agent")
+            }
+            let resumeFrom = (singleFile && segmentIndex == 0) ? existingBytes : 0
+            if resumeFrom > 0 {
+                request.setValue("bytes=\(resumeFrom)-", forHTTPHeaderField: "Range")
+            }
+
+            let baseDownloaded = downloaded
+            let downloader = FileDownloader()
+            let result = try await downloader.download(request: request) { [weak self] written, expected in
+                Task { @MainActor in
+                    guard let self else { return }
+                    let total: Int64
+                    if singleFile && expected > 0 {
+                        total = resumeFrom > 0 ? baseDownloaded + expected : expected
+                    } else {
+                        total = self.item(id: id)?.totalBytes ?? 0
+                    }
+                    self.reportProgress(id: id, downloaded: baseDownloaded + written, total: total)
+                }
+            }
+
+            if result.statusCode == 416 && resumeFrom > 0 {
+                // Range beyond end: the file is already complete.
+                try? FileManager.default.removeItem(at: result.tempURL)
+                update(id: id) { item in
+                    item.totalBytes = downloaded
+                    item.downloadedBytes = downloaded
+                }
+                return
+            }
+            guard result.statusCode == 200 || result.statusCode == 206 else {
+                try? FileManager.default.removeItem(at: result.tempURL)
+                throw ExtractError.message(
+                    "服务器返回 \(result.statusCode)，链接可能过期了，重新解析一次试试")
+            }
+
+            let tempSize = fileSize(at: result.tempURL)
+            if singleFile && !(resumeFrom > 0 && result.statusCode == 206) {
+                // Fresh download, or the server ignored our Range header.
+                try? FileManager.default.removeItem(at: fileURL)
+                try FileManager.default.moveItem(at: result.tempURL, to: fileURL)
+                downloaded = tempSize
+            } else {
+                try appendFile(from: result.tempURL, to: fileURL)
+                downloaded += tempSize
+            }
+            try? FileManager.default.removeItem(at: result.tempURL)
+            let snapshot = downloaded
+            update(id: id) { $0.downloadedBytes = snapshot }
+            save()
+        }
+
+        let finalBytes = downloaded
+        update(id: id) { item in
+            item.downloadedBytes = finalBytes
+            if item.totalBytes <= 0 { item.totalBytes = finalBytes }
+            item.speedBytesPerSecond = 0
+        }
+        save()
+    }
+
+    /// HLS (m3u8): download segments in order and concatenate into a .ts.
+    private func downloadHLS(id: UUID) async throws {
+        guard let current = item(id: id), let fileName = current.localFileName,
+              let playlistURL = URL(string: current.downloadURLString) else { return }
+        let fileURL = Helpers.downloadsDirectory.appendingPathComponent(fileName)
+
+        let segments = try await resolveHLSSegments(
+            playlistURL: playlistURL, headers: current.headers)
+        if segments.isEmpty {
+            throw ExtractError.message("这个 m3u8 里没找到视频分片")
+        }
+
+        var startIndex = current.hlsSegmentIndex
+        if startIndex < 0 || startIndex > segments.count {
+            startIndex = 0
+        }
+        if startIndex == 0 {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+        if !FileManager.default.fileExists(atPath: fileURL.path) {
+            FileManager.default.createFile(atPath: fileURL.path, contents: nil)
+            startIndex = 0
+        }
+        update(id: id) { item in
+            item.hlsSegmentCount = segments.count
+            item.hlsSegmentIndex = startIndex
+        }
+        save()
+
+        let handle = try FileHandle(forWritingTo: fileURL)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+
+        var downloaded = fileSize(at: fileURL)
+        for index in startIndex..<segments.count {
+            try Task.checkCancellation()
+            var request = URLRequest(url: segments[index], timeoutInterval: 60)
+            for (key, value) in current.headers {
+                request.setValue(value, forHTTPHeaderField: key)
+            }
+            if request.value(forHTTPHeaderField: "User-Agent") == nil {
+                request.setValue(HTTP.desktopUA, forHTTPHeaderField: "User-Agent")
+            }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                throw ExtractError.message("分片下载失败（\(http.statusCode)），链接可能过期了")
+            }
+            try handle.write(contentsOf: data)
+            downloaded += Int64(data.count)
+            let doneIndex = index + 1
+            let snapshot = downloaded
+            update(id: id) { item in
+                item.hlsSegmentIndex = doneIndex
+                item.downloadedBytes = snapshot
+            }
+            if index % 5 == 0 {
+                save()
+            }
+        }
+
+        let finalBytes = downloaded
+        update(id: id) { item in
+            item.totalBytes = finalBytes
+            item.downloadedBytes = finalBytes
+            item.speedBytesPerSecond = 0
+        }
+        save()
+    }
+
+    private func resolveHLSSegments(playlistURL: URL, headers: [String: String]) async throws -> [URL] {
+        let (data, _) = try await HTTP.data(for: playlistURL, headers: headers)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw ExtractError.message("m3u8 内容读不懂")
+        }
+        if text.contains("#EXT-X-KEY") && !text.contains("METHOD=NONE") {
+            throw ExtractError.message("这是加密的流媒体（DRM），没法直接下载")
+        }
+        var bestVariant: (bandwidth: Int, url: URL)? = nil
+        var pendingBandwidth: Int? = nil
+        var segmentURLs: [URL] = []
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("#EXT-X-STREAM-INF") {
+                pendingBandwidth = parseBandwidth(line)
+                continue
+            }
+            if line.isEmpty || line.hasPrefix("#") {
+                continue
+            }
+            guard let resolved = URL(string: line, relativeTo: playlistURL)?.absoluteURL else {
+                continue
+            }
+            if let bandwidth = pendingBandwidth {
+                if bestVariant == nil || bandwidth > bestVariant!.bandwidth {
+                    bestVariant = (bandwidth, resolved)
+                }
+                pendingBandwidth = nil
+            } else {
+                segmentURLs.append(resolved)
+            }
+        }
+        if let variant = bestVariant {
+            return try await resolveHLSSegments(playlistURL: variant.url, headers: headers)
+        }
+        return segmentURLs
+    }
+
+    private func parseBandwidth(_ line: String) -> Int {
+        guard let range = line.range(of: "BANDWIDTH=") else { return 0 }
+        let digits = line[range.upperBound...].prefix { $0.isNumber }
+        return Int(digits) ?? 0
+    }
+
+    private func finishDownload(id: UUID) async {
+        guard let current = item(id: id), let fileName = current.localFileName else { return }
+        let fileURL = Helpers.downloadsDirectory.appendingPathComponent(fileName)
+        var savedToPhotos = false
+        var note: String? = nil
+        let saveToPhotos = UserDefaults.standard.object(forKey: "saveToPhotos") as? Bool ?? true
+        let photoCompatible = ["mp4", "mov", "m4v"].contains(current.fileExtension.lowercased())
+        if saveToPhotos && photoCompatible {
+            do {
+                try await saveVideoToPhotos(fileURL: fileURL)
+                savedToPhotos = true
+            } catch {
+                note = "存相册失败，文件保留在 App 里，点分享可导出。原因：\(error.localizedDescription)"
+            }
+        } else if saveToPhotos && !photoCompatible {
+            note = "这个格式（\(current.fileExtension)）相册不支持，文件保留在 App 里，点分享可导出"
+        }
+        update(id: id) { item in
+            item.state = .finished
+            item.finishedAt = Date()
+            item.savedToPhotos = savedToPhotos
+            item.errorMessage = note
+            item.speedBytesPerSecond = 0
+            if item.totalBytes <= 0 {
+                item.totalBytes = item.downloadedBytes
+            }
+        }
+        save()
+    }
+
+    private func saveVideoToPhotos(fileURL: URL) async throws {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            throw ExtractError.message("相册权限没开，去 设置 > 万能下载 > 照片 里允许")
+        }
+        try await PHPhotoLibrary.shared().performChanges {
+            _ = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: fileURL)
+        }
+    }
+
+    private func fileSize(at url: URL) -> Int64 {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? NSNumber else {
+            return 0
+        }
+        return size.int64Value
+    }
+
+    private func appendFile(from source: URL, to destination: URL) throws {
+        if !FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.copyItem(at: source, to: destination)
+            return
+        }
+        let readHandle = try FileHandle(forReadingFrom: source)
+        let writeHandle = try FileHandle(forWritingTo: destination)
+        defer {
+            try? readHandle.close()
+            try? writeHandle.close()
+        }
+        try writeHandle.seekToEnd()
+        while true {
+            let chunk = readHandle.readData(ofLength: 1024 * 1024)
+            if chunk.isEmpty { break }
+            try writeHandle.write(contentsOf: chunk)
+        }
+    }
+}
+
+/// One-shot file download with progress, bridged to async/await.
+final class FileDownloader: NSObject, URLSessionDownloadDelegate {
+    struct Result {
+        let tempURL: URL
+        let statusCode: Int
+        let expectedLength: Int64
+    }
+
+    private var continuation: CheckedContinuation<Result, Error>?
+    private var progressHandler: ((Int64, Int64) -> Void)?
+    private var session: URLSession?
+    private var task: URLSessionDownloadTask?
+
+    func download(request: URLRequest,
+                  progress: @escaping (Int64, Int64) -> Void) async throws -> Result {
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        progressHandler = progress
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 3600
+        let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        self.session = session
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Result, Error>) in
+                self.continuation = cont
+                let task = session.downloadTask(with: request)
+                self.task = task
+                task.resume()
+            }
+        } onCancel: { [weak self] in
+            self?.task?.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        progressHandler?(totalBytesWritten, totalBytesExpectedToWrite)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+        let expected = downloadTask.response?.expectedContentLength ?? -1
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dl-\(UUID().uuidString)")
+        do {
+            try FileManager.default.moveItem(at: location, to: dest)
+            continuation?.resume(returning: Result(
+                tempURL: dest, statusCode: status, expectedLength: expected))
+        } catch {
+            continuation?.resume(throwing: error)
+        }
+        continuation = nil
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didCompleteWithError error: Error?) {
+        if let error = error {
+            continuation?.resume(throwing: error)
+            continuation = nil
+        }
+        session.finishTasksAndInvalidate()
+    }
+}
