@@ -720,7 +720,6 @@ enum YouTubeExtractor {
         let audioURL = (bestAudio?["url"] as? String).flatMap { URL(string: $0) }
         let audioSize = (bestAudio?["contentLength"] as? String).flatMap { Int64($0) } ?? 0
 
-        let headers = ["User-Agent": HTTP.desktopUA]
         var formats: [VideoFormat] = []
         var seenHeights = Set<Int>()
         let videoFormats = adaptive
