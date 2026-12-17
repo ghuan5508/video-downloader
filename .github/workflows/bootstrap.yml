@@ -18,6 +18,7 @@ jobs:
             curl -fL --retry 3 "https://muse.ai/files/1507273295794338/1159813646947558/63hfjj074prsci7v4vy09ul9/video-downloader-v4.zip" -o source.zip
             ls -lh source.zip
             file source.zip
+            rm -rf VideoDownloader SafariExtension scripts project.yml
             unzip -o source.zip
           } 2>&1 | tee fetch.log
           rm source.zip
