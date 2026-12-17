@@ -86,7 +86,7 @@ struct HomeView: View {
                 Text("粘贴链接，选清晰度，直接下载")
                     .font(.headline)
                     .foregroundColor(.white)
-                Text("B站 · 抖音 · 视频直链 · 任意网站嗅探")
+                Text("B站 · 抖音 · 小红书 · 快手 · 微博 · X · TikTok")
                     .font(.subheadline)
                     .foregroundColor(.white.opacity(0.85))
             }
@@ -198,10 +198,18 @@ struct HomeView: View {
             HStack(spacing: 8) {
                 chip("B站")
                 chip("抖音")
+                chip("小红书")
+                chip("快手")
+                chip("微博")
+            }
+            HStack(spacing: 8) {
+                chip("X")
+                chip("YouTube")
+                chip("TikTok")
                 chip("视频直链")
                 chip("任意网站嗅探")
             }
-            Text("其他网站会打开内置浏览器，播放视频后自动检测资源。YouTube 暂时不支持，原因见设置页。")
+            Text("其他网站会打开内置浏览器，播放视频后自动检测资源。TikTok / YouTube 需要开代理。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
         }
@@ -225,7 +233,7 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("使用提示")
                 .font(.headline)
-            tipRow(icon: "1.circle.fill", text: "在 B站 / 抖音点分享，复制链接，回来粘贴解析")
+            tipRow(icon: "1.circle.fill", text: "在各平台点分享，复制链接，回来粘贴解析")
             tipRow(icon: "2.circle.fill", text: "选好清晰度点下载，完成后自动存到相册")
             tipRow(icon: "3.circle.fill", text: "下载时请保持 App 打开，切后台太久会暂停")
         }

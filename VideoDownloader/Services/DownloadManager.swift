@@ -1,5 +1,6 @@
 import Foundation
 import Photos
+import AVFoundation
 
 /// Owns download tasks and parse history. Persisted as JSON in Documents
 /// so tasks survive app restarts (interrupted ones come back as paused).
@@ -74,6 +75,7 @@ final class DownloadManager: ObservableObject {
             pageURLString: info.pageURL.absoluteString,
             downloadURLString: format.url.absoluteString,
             segmentURLStrings: format.segmentURLs.map { $0.absoluteString },
+            audioURLString: format.audioURL?.absoluteString,
             qualityLabel: format.qualityLabel,
             fileExtension: format.fileExtension,
             isHLS: format.isHLS,
@@ -262,6 +264,9 @@ final class DownloadManager: ObservableObject {
                 try await downloadFile(id: id)
             }
             try Task.checkCancellation()
+            if current.audioURLString != nil {
+                await mergeAudio(id: id)
+            }
             await finishDownload(id: id)
         } catch is CancellationError {
             // pause()/cancel() already set the state.
@@ -484,6 +489,73 @@ final class DownloadManager: ObservableObject {
         return Int(digits) ?? 0
     }
 
+    /// Download the separate audio track and mux it into the video file
+    /// (YouTube HD). On failure the silent video is kept with a note.
+    private func mergeAudio(id: UUID) async {
+        guard let current = item(id: id), let fileName = current.localFileName,
+              let audioString = current.audioURLString,
+              let audioURL = URL(string: audioString) else { return }
+        let fileURL = Helpers.downloadsDirectory.appendingPathComponent(fileName)
+        let audioTemp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audio-\(id.uuidString).m4a")
+        let mergedTemp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("merged-\(id.uuidString).mp4")
+        do {
+            var request = URLRequest(url: audioURL, timeoutInterval: 120)
+            for (key, value) in current.headers {
+                request.setValue(value, forHTTPHeaderField: key)
+            }
+            let (tempURL, _) = try await URLSession.shared.download(for: request)
+            try? FileManager.default.removeItem(at: audioTemp)
+            try FileManager.default.moveItem(at: tempURL, to: audioTemp)
+
+            let videoAsset = AVURLAsset(url: fileURL)
+            let audioAsset = AVURLAsset(url: audioTemp)
+            let composition = AVMutableComposition()
+            guard let videoTrack = try await videoAsset.loadTracks(withMediaType: .video).first,
+                  let audioTrack = try await audioAsset.loadTracks(withMediaType: .audio).first,
+                  let compVideo = composition.addMutableTrack(
+                      withMediaType: .video,
+                      preferredTrackID: kCMPersistentTrackID_Invalid),
+                  let compAudio = composition.addMutableTrack(
+                      withMediaType: .audio,
+                      preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                throw ExtractError.message("合并声音失败")
+            }
+            let duration = try await videoAsset.load(.duration)
+            let audioDuration = try await audioAsset.load(.duration)
+            try compVideo.insertTimeRange(
+                CMTimeRange(start: .zero, duration: duration), of: videoTrack, at: .zero)
+            try compAudio.insertTimeRange(
+                CMTimeRange(start: .zero, duration: min(duration, audioDuration)),
+                of: audioTrack, at: .zero)
+            compVideo.preferredTransform = try await videoTrack.load(.preferredTransform)
+
+            try? FileManager.default.removeItem(at: mergedTemp)
+            guard let export = AVAssetExportSession(
+                asset: composition, presetName: AVAssetExportPresetPassthrough) else {
+                throw ExtractError.message("合并声音失败")
+            }
+            export.outputURL = mergedTemp
+            export.outputFileType = .mp4
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                export.exportAsynchronously { continuation.resume() }
+            }
+            guard export.status == .completed else {
+                throw ExtractError.message("合并声音失败")
+            }
+            try FileManager.default.removeItem(at: fileURL)
+            try FileManager.default.moveItem(at: mergedTemp, to: fileURL)
+            update(id: id) { $0.downloadedBytes = fileSize(at: fileURL) }
+        } catch {
+            update(id: id) {
+                $0.errorMessage = "声音合并失败，保存的是无声版。重新解析下载一次试试"
+            }
+        }
+        try? FileManager.default.removeItem(at: audioTemp)
+        try? FileManager.default.removeItem(at: mergedTemp)
+    }
+
     private func finishDownload(id: UUID) async {
         guard let current = item(id: id), let fileName = current.localFileName else { return }
         let fileURL = Helpers.downloadsDirectory.appendingPathComponent(fileName)
@@ -505,7 +577,7 @@ final class DownloadManager: ObservableObject {
             item.state = .finished
             item.finishedAt = Date()
             item.savedToPhotos = savedToPhotos
-            item.errorMessage = note
+            item.errorMessage = note ?? item.errorMessage
             item.speedBytesPerSecond = 0
             if item.totalBytes <= 0 {
                 item.totalBytes = item.downloadedBytes

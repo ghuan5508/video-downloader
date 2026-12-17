@@ -34,11 +34,16 @@ struct SettingsView: View {
                 }
 
                 Section("支持范围") {
-                    supportRow("B站", detail: "清晰度可选，未登录最高约 720P", ok: true)
-                    supportRow("抖音", detail: "分享链接，尽量取无水印版", ok: true)
+                    supportRow("B站", detail: "清晰度可选，未登录最高约 1080P", ok: true)
+                    supportRow("抖音", detail: "分享链接，无水印 1080P / 720P", ok: true)
+                    supportRow("小红书", detail: "分享链接，链接过期需重新分享", ok: true)
+                    supportRow("快手", detail: "分享链接，原画无水印", ok: true)
+                    supportRow("微博", detail: "视频微博，高清 / 标清", ok: true)
+                    supportRow("X", detail: "公开帖子视频，清晰度可选", ok: true)
+                    supportRow("TikTok", detail: "需要能打开 TikTok 的网络", ok: true)
+                    supportRow("YouTube", detail: "需要代理，最高 1080P，自动合并声音", ok: true)
                     supportRow("视频直链", detail: "mp4 / mov / m3u8 等", ok: true)
                     supportRow("任意网站", detail: "内置浏览器嗅探，加密流除外", ok: true)
-                    supportRow("YouTube", detail: "解析需要签名破解，手机端无稳定方案", ok: false)
                 }
 
                 Section("关于") {

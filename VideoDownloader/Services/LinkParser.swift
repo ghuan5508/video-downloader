@@ -3,6 +3,11 @@ import Foundation
 enum Platform {
     case bilibili
     case douyin
+    case xiaohongshu
+    case kuaishou
+    case weibo
+    case twitter
+    case tiktok
     case youtube
     case directMedia
     case web
@@ -11,6 +16,11 @@ enum Platform {
         switch self {
         case .bilibili: return "B站"
         case .douyin: return "抖音"
+        case .xiaohongshu: return "小红书"
+        case .kuaishou: return "快手"
+        case .weibo: return "微博"
+        case .twitter: return "X"
+        case .tiktok: return "TikTok"
         case .youtube: return "YouTube"
         case .directMedia: return "直链"
         case .web: return "网页"
@@ -109,6 +119,22 @@ enum LinkParser {
         }
         if host.hasSuffix("douyin.com") || host.hasSuffix("iesdouyin.com") {
             return .douyin
+        }
+        if host.contains("xiaohongshu.com") || host.contains("xhslink") || host.contains("rednote.com") {
+            return .xiaohongshu
+        }
+        if host.contains("kuaishou.com") || host.contains("gifshow.com") || host.contains("kwai.com") {
+            return .kuaishou
+        }
+        if host.hasSuffix("weibo.com") || host.hasSuffix("weibo.cn") || host == "t.cn" {
+            return .weibo
+        }
+        if host == "twitter.com" || host.hasSuffix(".twitter.com")
+            || host == "x.com" || host.hasSuffix(".x.com") || host == "t.co" {
+            return .twitter
+        }
+        if host.contains("tiktok.com") {
+            return .tiktok
         }
         if host == "youtu.be" || host.hasSuffix("youtube.com") {
             return .youtube

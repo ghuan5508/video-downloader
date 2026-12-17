@@ -7,6 +7,8 @@ struct VideoFormat: Identifiable, Hashable {
     /// When a video is split into multiple files (e.g. some Bilibili
     /// renditions), all segment URLs in order. Empty means single file.
     var segmentURLs: [URL] = []
+    /// Separate audio track (e.g. YouTube HD) merged in after download.
+    var audioURL: URL? = nil
     let sizeBytes: Int64?
     /// Extra HTTP headers required to fetch the file (Referer, UA...).
     let headers: [String: String]
@@ -59,6 +61,7 @@ struct DownloadItem: Identifiable, Codable {
     var pageURLString: String
     var downloadURLString: String
     var segmentURLStrings: [String] = []
+    var audioURLString: String? = nil
     var qualityLabel: String
     var fileExtension: String
     var isHLS: Bool

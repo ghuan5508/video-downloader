@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 enum ExtractError: LocalizedError {
     case unsupportedYouTube
@@ -25,6 +26,23 @@ enum HTTP {
     static func data(for url: URL, headers: [String: String] = [:], timeout: TimeInterval = 20) async throws -> (Data, URLResponse) {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.setValue(desktopUA, forHTTPHeaderField: "User-Agent")
+        for (key, value) in headers {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        do {
+            return try await URLSession.shared.data(for: request)
+        } catch let error as URLError {
+            throw ExtractError.message(friendly(error))
+        }
+    }
+
+    static func post(for url: URL, body: Data, contentType: String,
+                     headers: [String: String] = [:], timeout: TimeInterval = 20) async throws -> (Data, URLResponse) {
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.setValue(desktopUA, forHTTPHeaderField: "User-Agent")
+        request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         for (key, value) in headers {
             request.setValue(value, forHTTPHeaderField: key)
         }
@@ -66,13 +84,23 @@ enum Extractor {
     static func extract(url: URL) async throws -> VideoInfo {
         switch LinkParser.platform(for: url) {
         case .youtube:
-            throw ExtractError.unsupportedYouTube
+            return try await YouTubeExtractor.extract(url: url)
         case .directMedia:
             return try await DirectExtractor.extract(url: url)
         case .bilibili:
             return try await BilibiliExtractor.extract(url: url)
         case .douyin:
             return try await DouyinExtractor.extract(url: url)
+        case .xiaohongshu:
+            return try await XiaohongshuExtractor.extract(url: url)
+        case .kuaishou:
+            return try await KuaishouExtractor.extract(url: url)
+        case .weibo:
+            return try await WeiboExtractor.extract(url: url)
+        case .twitter:
+            return try await TwitterExtractor.extract(url: url)
+        case .tiktok:
+            return try await TikTokExtractor.extract(url: url)
         case .web:
             throw ExtractError.needsWebSniff(url)
         }
@@ -114,11 +142,110 @@ enum DirectExtractor {
     }
 }
 
-/// Bilibili via its public web APIs. Without login the platform caps
-/// quality (usually 720P); that limit is surfaced in the UI note.
+/// Bilibili via its WBI-signed web APIs. Unsigned API calls now get
+/// risk-controlled (HTTP 412 / HTML error page), so every request is
+/// signed and carries buvid cookies. Without login the platform caps
+/// quality (usually 1080P via the html5 endpoint).
 enum BilibiliExtractor {
-    static var headers: [String: String] {
+    static var baseHeaders: [String: String] {
         ["Referer": "https://www.bilibili.com/", "User-Agent": HTTP.desktopUA]
+    }
+
+    /// Cached buvid cookie + WBI mixin key, refreshed hourly.
+    private actor SessionCache {
+        var cookie: String?
+        var mixinKey: String?
+        var fetchedAt: Date?
+
+        func store(cookie: String, mixinKey: String) {
+            self.cookie = cookie
+            self.mixinKey = mixinKey
+            self.fetchedAt = Date()
+        }
+
+        func current() -> (cookie: String, mixinKey: String)? {
+            guard let cookie, let mixinKey, let fetchedAt,
+                  Date().timeIntervalSince(fetchedAt) < 3600 else {
+                return nil
+            }
+            return (cookie, mixinKey)
+        }
+    }
+    private static let cache = SessionCache()
+
+    static func session() async throws -> (cookie: String, mixinKey: String) {
+        if let cached = await cache.current() {
+            return cached
+        }
+        let spiURL = URL(string: "https://api.bilibili.com/x/frontend/finger/spi")!
+        let (spiData, _) = try await HTTP.data(for: spiURL, headers: baseHeaders)
+        let spi = (HTTP.jsonObject(spiData)?["data"] as? [String: Any]) ?? [:]
+        let buvid3 = spi["b_3"] as? String ?? ""
+        let buvid4 = spi["b_4"] as? String ?? ""
+        let cookie = "buvid3=\(buvid3); buvid4=\(buvid4)"
+
+        var navHeaders = baseHeaders
+        navHeaders["Cookie"] = cookie
+        let navURL = URL(string: "https://api.bilibili.com/x/web-interface/nav")!
+        let (navData, _) = try await HTTP.data(for: navURL, headers: navHeaders)
+        guard let nav = HTTP.jsonObject(navData)?["data"] as? [String: Any],
+              let wbi = nav["wbi_img"] as? [String: Any],
+              let imgURL = wbi["img_url"] as? String,
+              let subURL = wbi["sub_url"] as? String else {
+            throw ExtractError.message("B站接口没返回数据，稍后再试")
+        }
+        let imgKey = keyFromURL(imgURL)
+        let subKey = keyFromURL(subURL)
+        let mixin = mixinKey(imgKey: imgKey, subKey: subKey)
+        await cache.store(cookie: cookie, mixinKey: mixin)
+        return (cookie, mixin)
+    }
+
+    static func keyFromURL(_ urlString: String) -> String {
+        let file = urlString.split(separator: "/").last.map(String.init) ?? ""
+        return file.split(separator: ".").first.map(String.init) ?? ""
+    }
+
+    static let mixinTable = [
+        46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+        27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+        37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+        22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52
+    ]
+
+    static func mixinKey(imgKey: String, subKey: String) -> String {
+        let raw = Array(imgKey + subKey)
+        guard raw.count >= 64 else { return String(raw.prefix(32)) }
+        return String(mixinTable.prefix(32).map { raw[$0] })
+    }
+
+    static func signedQuery(_ params: [String: String], mixinKey: String) -> String {
+        var all = params
+        all["wts"] = String(Int(Date().timeIntervalSince1970))
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.~"))
+        let query = all.sorted { $0.key < $1.key }.map { key, value in
+            let cleaned = value.filter { !"!'()*".contains($0) }
+            let encoded = cleaned.addingPercentEncoding(withAllowedCharacters: allowed) ?? cleaned
+            return "\(key)=\(encoded)"
+        }.joined(separator: "&")
+        let digest = Insecure.MD5.hash(data: Data((query + mixinKey).utf8))
+        let wrid = digest.map { String(format: "%02x", $0) }.joined()
+        return query + "&w_rid=" + wrid
+    }
+
+    static func signedGET(_ base: String, params: [String: String]) async throws -> [String: Any] {
+        let session = try await session()
+        let query = signedQuery(params, mixinKey: session.mixinKey)
+        guard let url = URL(string: "\(base)?\(query)") else {
+            throw ExtractError.message("B站接口地址拼错了")
+        }
+        var headers = baseHeaders
+        headers["Cookie"] = session.cookie
+        let (data, _) = try await HTTP.data(for: url, headers: headers)
+        guard let json = HTTP.jsonObject(data), json["code"] is Int else {
+            throw ExtractError.message("B站接口没返回数据，稍后再试")
+        }
+        return json
     }
 
     static func extract(url: URL) async throws -> VideoInfo {
@@ -126,24 +253,23 @@ enum BilibiliExtractor {
         let needsResolve = url.host == "b23.tv"
             || (!url.absoluteString.contains("BV") && !url.absoluteString.contains("/av"))
         if needsResolve {
-            pageURL = try await HTTP.resolveRedirect(url, headers: headers)
+            pageURL = try await HTTP.resolveRedirect(url, headers: baseHeaders)
         }
         let text = pageURL.absoluteString
-        let query: String
+        let idParams: [String: String]
         if let bv = firstMatch(#"BV[0-9A-Za-z]{10}"#, in: text) {
-            query = "bvid=\(bv)"
+            idParams = ["bvid": bv]
         } else if let av = firstMatch(#"/av(\d+)"#, in: text, group: 1) {
-            query = "aid=\(av)"
+            idParams = ["aid": av]
         } else {
             throw ExtractError.message("没认出这是哪个 B站视频，链接里应该有 BV 号，检查一下复制全了没")
         }
 
-        let viewURL = URL(string: "https://api.bilibili.com/x/web-interface/view?\(query)")!
-        let (viewData, _) = try await HTTP.data(for: viewURL, headers: headers)
-        guard let viewJSON = HTTP.jsonObject(viewData),
-              let code = viewJSON["code"] as? Int else {
-            throw ExtractError.message("B站接口没返回数据，稍后再试")
-        }
+        let viewJSON = try await signedGET(
+            "https://api.bilibili.com/x/web-interface/wbi/view",
+            params: idParams
+        )
+        let code = viewJSON["code"] as? Int ?? -1
         if code != 0 {
             let msg = viewJSON["message"] as? String ?? ""
             throw ExtractError.message("B站返回错误：\(msg.isEmpty ? "视频可能不存在或已删除" : msg)")
@@ -160,16 +286,18 @@ enum BilibiliExtractor {
         guard let cid = (pages.first?["cid"] as? Int) ?? (data["cid"] as? Int) else {
             throw ExtractError.message("没拿到视频分P信息，稍后再试")
         }
-        let idQuery: String
+        var playIDParams = idParams
         if let bvid = data["bvid"] as? String {
-            idQuery = "bvid=\(bvid)"
+            playIDParams = ["bvid": bvid]
         } else if let aid = data["aid"] as? Int {
-            idQuery = "aid=\(aid)"
-        } else {
-            idQuery = query
+            playIDParams = ["aid": String(aid)]
         }
 
-        let first = try await playURL(idQuery: idQuery, cid: cid, qn: 127)
+        let session = try await session()
+        var downloadHeaders = baseHeaders
+        downloadHeaders["Cookie"] = session.cookie
+
+        let first = try await playURL(idParams: playIDParams, cid: cid, qn: 127)
         var formats: [VideoFormat] = []
         for (index, qn) in first.acceptQuality.enumerated() {
             let label = index < first.acceptDescription.count
@@ -178,7 +306,7 @@ enum BilibiliExtractor {
             let result: PlayResult
             if qn == first.quality {
                 result = first
-            } else if let fetched = try? await playURL(idQuery: idQuery, cid: cid, qn: qn) {
+            } else if let fetched = try? await playURL(idParams: playIDParams, cid: cid, qn: qn) {
                 result = fetched
             } else {
                 continue
@@ -189,7 +317,7 @@ enum BilibiliExtractor {
                 url: firstURL,
                 segmentURLs: result.durlURLs.count > 1 ? result.durlURLs : [],
                 sizeBytes: result.totalSize > 0 ? result.totalSize : nil,
-                headers: headers,
+                headers: downloadHeaders,
                 isHLS: false,
                 fileExtension: "mp4"
             ))
@@ -225,14 +353,19 @@ enum BilibiliExtractor {
         var totalSize: Int64
     }
 
-    static func playURL(idQuery: String, cid: Int, qn: Int) async throws -> PlayResult {
-        let urlString = "https://api.bilibili.com/x/player/playurl?\(idQuery)&cid=\(cid)&qn=\(qn)&fnval=1&fourk=1&platform=html5&high_quality=1"
-        guard let url = URL(string: urlString) else {
-            throw ExtractError.message("B站接口地址拼错了")
-        }
-        let (data, _) = try await HTTP.data(for: url, headers: headers)
-        guard let json = HTTP.jsonObject(data),
-              let code = json["code"] as? Int, code == 0,
+    static func playURL(idParams: [String: String], cid: Int, qn: Int) async throws -> PlayResult {
+        var params = idParams
+        params["cid"] = String(cid)
+        params["qn"] = String(qn)
+        params["fnval"] = "1"
+        params["fourk"] = "1"
+        params["platform"] = "html5"
+        params["high_quality"] = "1"
+        let json = try await signedGET(
+            "https://api.bilibili.com/x/player/wbi/playurl",
+            params: params
+        )
+        guard let code = json["code"] as? Int, code == 0,
               let payload = json["data"] as? [String: Any] else {
             throw ExtractError.message("B站播放接口没返回数据，稍后再试")
         }
@@ -271,11 +404,12 @@ enum BilibiliExtractor {
     }
 }
 
-/// Douyin via the share page's embedded JSON. Fragile by nature:
-/// when the platform risk-controls the request we say so plainly.
+/// Douyin via the iesdouyin share page, which embeds the video data
+/// as window._ROUTER_DATA JSON. The desktop video page is risk
+/// controlled for unauthenticated requests; the share page is not.
 enum DouyinExtractor {
     static var headers: [String: String] {
-        ["Referer": "https://www.douyin.com/", "User-Agent": HTTP.desktopUA]
+        ["Referer": "https://www.douyin.com/", "User-Agent": HTTP.mobileUA]
     }
 
     static func extract(url: URL) async throws -> VideoInfo {
@@ -288,18 +422,18 @@ enum DouyinExtractor {
             throw ExtractError.message("没认出抖音视频 ID，确认链接是从抖音分享出来的")
         }
 
-        let page = URL(string: "https://www.douyin.com/video/\(id)")!
+        let page = URL(string: "https://www.iesdouyin.com/share/video/\(id)/")!
         let (data, _) = try await HTTP.data(for: page, headers: headers)
         guard let html = String(data: data, encoding: .utf8),
-              let renderJSON = extractRenderData(from: html) else {
+              let routerJSON = extractRouterData(from: html) else {
             throw ExtractError.message("抖音解析失败，可能被平台风控了。稍后再试，或者用网页嗅探打开这个链接")
         }
 
-        let detail = findDict(in: renderJSON) { dict in
+        let detail = findDict(in: routerJSON) { dict in
             dict["desc"] is String && dict["video"] is [String: Any]
         }
         let video = (detail?["video"] as? [String: Any])
-            ?? findDict(in: renderJSON) { $0["play_addr"] != nil }
+            ?? findDict(in: routerJSON) { $0["play_addr"] != nil }
         guard let videoDict = video,
               let playString = firstURLString(in: videoDict["play_addr"]) else {
             throw ExtractError.message("没找到视频地址，可能被平台风控了，稍后再试")
@@ -313,25 +447,18 @@ enum DouyinExtractor {
 
         var formats: [VideoFormat] = []
         let noWatermark = playString.replacingOccurrences(of: "playwm", with: "play")
-        if let u = URL(string: noWatermark) {
-            formats.append(VideoFormat(
-                qualityLabel: "原画 · 无水印",
-                url: u,
-                sizeBytes: nil,
-                headers: headers,
-                isHLS: false,
-                fileExtension: "mp4"
-            ))
-        }
-        if noWatermark != playString, let u = URL(string: playString) {
-            formats.append(VideoFormat(
-                qualityLabel: "原画 · 带水印",
-                url: u,
-                sizeBytes: nil,
-                headers: headers,
-                isHLS: false,
-                fileExtension: "mp4"
-            ))
+        for (label, ratio) in [("1080P · 无水印", "1080p"), ("720P · 无水印", "720p")] {
+            let variant = setRatio(noWatermark, ratio: ratio)
+            if let u = URL(string: variant) {
+                formats.append(VideoFormat(
+                    qualityLabel: label,
+                    url: u,
+                    sizeBytes: nil,
+                    headers: headers,
+                    isHLS: false,
+                    fileExtension: "mp4"
+                ))
+            }
         }
         if formats.isEmpty {
             throw ExtractError.message("没找到可下载的视频地址")
@@ -348,6 +475,18 @@ enum DouyinExtractor {
         )
     }
 
+    static func setRatio(_ urlString: String, ratio: String) -> String {
+        guard var components = URLComponents(string: urlString) else { return urlString }
+        var items = components.queryItems ?? []
+        if let index = items.firstIndex(where: { $0.name == "ratio" }) {
+            items[index].value = ratio
+        } else {
+            items.append(URLQueryItem(name: "ratio", value: ratio))
+        }
+        components.queryItems = items
+        return components.string ?? urlString
+    }
+
     static func extractID(from text: String) -> String? {
         for pattern in [#"/video/(\d{10,})"#, #"modal_id=(\d{10,})"#, #"item_ids=(\d{10,})"#] {
             if let id = BilibiliExtractor.firstMatch(pattern, in: text, group: 1) {
@@ -357,18 +496,17 @@ enum DouyinExtractor {
         return nil
     }
 
-    /// The video page embeds its data as URL-encoded JSON in
-    /// <script id="RENDER_DATA" type="application/json">...</script>.
-    static func extractRenderData(from html: String) -> [String: Any]? {
-        let pattern = #"<script id="RENDER_DATA"[^>]*>(.*?)</script>"#
+    /// The share page embeds its data as
+    /// <script>window._ROUTER_DATA = {...}</script>.
+    static func extractRouterData(from html: String) -> [String: Any]? {
+        let pattern = #"window\._ROUTER_DATA\s*=\s*(\{.*?\})\s*</script>"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]),
               let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
               let range = Range(match.range(at: 1), in: html) else {
             return nil
         }
-        let encoded = String(html[range])
-        let decoded = encoded.removingPercentEncoding ?? encoded
-        guard let data = decoded.data(using: .utf8) else { return nil }
+        let jsonText = String(html[range])
+        guard let data = jsonText.data(using: .utf8) else { return nil }
         return HTTP.jsonObject(data)
     }
 
