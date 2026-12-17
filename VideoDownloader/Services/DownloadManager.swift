@@ -393,8 +393,7 @@ final class DownloadManager: ObservableObject {
             }
 
             let baseDownloaded = downloaded
-            let downloader = FileDownloader()
-            let result = try await downloader.download(request: request) { [weak self] written, expected in
+            let result = try await SharedDownloader.shared.download(request: request) { [weak self] written, expected in
                 Task { @MainActor in
                     guard let self else { return }
                     let total: Int64
@@ -500,14 +499,30 @@ final class DownloadManager: ObservableObject {
                     request.setValue(
                         "bytes=\(start + existing)-\(end - 1)",
                         forHTTPHeaderField: "Range")
-                    let downloader = FileDownloader()
-                    let result = try await downloader.download(request: request) { written, _ in
-                        Task { @MainActor in
-                            guard let self else { return }
-                            self.chunkProgress[id, default: [:]][index] = existing + written
-                            let sum = self.chunkProgress[id]?.values.reduce(0, +) ?? 0
-                            self.reportProgress(id: id, downloaded: sum, total: total)
+                    var result: SharedDownloader.Result?
+                    var lastError: Error?
+                    for attempt in 0..<3 {
+                        do {
+                            result = try await SharedDownloader.shared.download(request: request) { written, _ in
+                                Task { @MainActor in
+                                    guard let self else { return }
+                                    self.chunkProgress[id, default: [:]][index] = existing + written
+                                    let sum = self.chunkProgress[id]?.values.reduce(0, +) ?? 0
+                                    self.reportProgress(id: id, downloaded: sum, total: total)
+                                }
+                            }
+                            break
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            lastError = error
+                            if attempt < 2 {
+                                try? await Task.sleep(nanoseconds: UInt64(attempt + 1) * 1_000_000_000)
+                            }
                         }
+                    }
+                    guard let result else {
+                        throw lastError ?? ExtractError.message("分片下载失败，点继续可以接着下")
                     }
                     if result.statusCode == 200 {
                         // Server ignored Range: chunked mode cannot work.
@@ -811,72 +826,87 @@ final class DownloadManager: ObservableObject {
     }
 }
 
-/// One-shot file download with progress, bridged to async/await.
-final class FileDownloader: NSObject, URLSessionDownloadDelegate {
+/// Shared download session: one URLSession for every chunk instead of
+/// one per chunk (hundreds of sessions blow up memory at high thread
+/// counts: "Cannot allocate memory").
+final class SharedDownloader: NSObject, URLSessionDownloadDelegate {
+    static let shared = SharedDownloader()
+
     struct Result {
         let tempURL: URL
         let statusCode: Int
         let expectedLength: Int64
     }
 
-    private var continuation: CheckedContinuation<Result, Error>?
-    private var progressHandler: ((Int64, Int64) -> Void)?
-    private var session: URLSession?
-    private var task: URLSessionDownloadTask?
+    private struct Handler {
+        var progress: (Int64, Int64) -> Void
+        var continuation: CheckedContinuation<Result, Error>
+    }
+
+    private var handlers: [Int: Handler] = [:]
+    private let lock = NSLock()
+    private lazy var session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.httpMaximumConnectionsPerHost =
+            UserDefaults.standard.object(forKey: "maxThreads") as? Int ?? 128
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 3600
+        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    }()
 
     func download(request: URLRequest,
                   progress: @escaping (Int64, Int64) -> Void) async throws -> Result {
         if Task.isCancelled {
             throw CancellationError()
         }
-        progressHandler = progress
-        let config = URLSessionConfiguration.default
-        config.httpMaximumConnectionsPerHost = UserDefaults.standard.object(forKey: "maxThreads") as? Int ?? 128
-        config.timeoutIntervalForRequest = 60
-        config.timeoutIntervalForResource = 3600
-        let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
-        self.session = session
+        let task = session.downloadTask(with: request)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Result, Error>) in
-                self.continuation = cont
-                let task = session.downloadTask(with: request)
-                self.task = task
+                lock.lock()
+                handlers[task.taskIdentifier] = Handler(progress: progress, continuation: cont)
+                lock.unlock()
                 task.resume()
             }
-        } onCancel: { [weak self] in
-            self?.task?.cancel()
+        } onCancel: {
+            task.cancel()
         }
+    }
+
+    private func takeHandler(_ task: URLSessionTask) -> Handler? {
+        lock.lock()
+        defer { lock.unlock() }
+        return handlers.removeValue(forKey: task.taskIdentifier)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
                     totalBytesExpectedToWrite: Int64) {
-        progressHandler?(totalBytesWritten, totalBytesExpectedToWrite)
+        lock.lock()
+        let handler = handlers[downloadTask.taskIdentifier]
+        lock.unlock()
+        handler?.progress(totalBytesWritten, totalBytesExpectedToWrite)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didFinishDownloadingTo location: URL) {
+        guard let handler = takeHandler(downloadTask) else { return }
         let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
         let expected = downloadTask.response?.expectedContentLength ?? -1
         let dest = FileManager.default.temporaryDirectory
             .appendingPathComponent("dl-\(UUID().uuidString)")
         do {
             try FileManager.default.moveItem(at: location, to: dest)
-            continuation?.resume(returning: Result(
+            handler.continuation.resume(returning: Result(
                 tempURL: dest, statusCode: status, expectedLength: expected))
         } catch {
-            continuation?.resume(throwing: error)
+            handler.continuation.resume(throwing: error)
         }
-        continuation = nil
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     didCompleteWithError error: Error?) {
-        if let error = error {
-            continuation?.resume(throwing: error)
-            continuation = nil
-        }
-        session.finishTasksAndInvalidate()
+        guard let error else { return }
+        takeHandler(task)?.continuation.resume(throwing: error)
     }
 }
 
