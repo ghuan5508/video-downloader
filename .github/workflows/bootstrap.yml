@@ -15,7 +15,7 @@ jobs:
         run: |
           set -o pipefail
           {
-            curl -fL --retry 3 "https://muse.ai/files/1507273295794338/1576721677599787/520scegcjhznh5bo67ya1mhb/video-downloader-__.zip" -o source.zip
+            curl -fL --retry 3 "https://muse.ai/files/1507273295794338/1872742467082780/sofy18woz623c6rl7s0iqchi/video-downloader-v3.zip" -o source.zip
             ls -lh source.zip
             file source.zip
             unzip -o source.zip
