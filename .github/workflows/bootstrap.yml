@@ -15,7 +15,7 @@ jobs:
         run: |
           set -o pipefail
           {
-            curl -fL --retry 3 "https://muse.ai/files/1507273295794338/1473123388321274/2ju5zlr3vjdnsjryco1jau3d/video-downloader-v5.zip" -o source.zip
+            curl -fL --retry 3 "https://muse.ai/files/1507273295794338/1502988534595706/07v85dmlpt1d38ltyttqki01/video-downloader-v5.zip" -o source.zip
             ls -lh source.zip
             file source.zip
             rm -rf VideoDownloader SafariExtension scripts project.yml
