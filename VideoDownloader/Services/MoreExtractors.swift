@@ -701,6 +701,7 @@ enum YouTubeExtractor {
             throw ExtractError.message(
                 "YouTube 解析失败（\(lastReason ?? "确认代理开着且能打开 YouTube")）。换个代理节点再试")
         }
+        let headers = ["User-Agent": HTTP.desktopUA]
         guard let streaming = json["streamingData"] as? [String: Any] else {
             throw ExtractError.message("YouTube 没返回下载地址，稍后再试")
         }
@@ -719,6 +720,7 @@ enum YouTubeExtractor {
         let audioURL = (bestAudio?["url"] as? String).flatMap { URL(string: $0) }
         let audioSize = (bestAudio?["contentLength"] as? String).flatMap { Int64($0) } ?? 0
 
+        let headers = ["User-Agent": HTTP.desktopUA]
         var formats: [VideoFormat] = []
         var seenHeights = Set<Int>()
         let videoFormats = adaptive
