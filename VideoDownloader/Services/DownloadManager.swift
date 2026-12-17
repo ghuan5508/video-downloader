@@ -319,7 +319,7 @@ final class DownloadManager: ObservableObject {
         // Large single files download in parallel chunks (aria2-style)
         // so the connection can saturate the network when the server
         // allows it. Falls back to single-stream if Range is refused.
-        if singleFile && current.totalBytes > 20 * 1024 * 1024 {
+        if singleFile && current.totalBytes > 5 * 1024 * 1024 {
             let partsDir = partsDirectory(id: id)
             let hasParts = FileManager.default.fileExists(atPath: partsDir.path)
             if hasParts || fileSize(at: fileURL) == 0 {
@@ -423,7 +423,7 @@ final class DownloadManager: ObservableObject {
             throw ExtractError.message("下载地址无效，重新解析一次试试")
         }
         let total = current.totalBytes
-        let chunkCount = max(4, min(16, Int(total / (8 * 1024 * 1024))))
+        let chunkCount = max(4, min(32, Int(total / (4 * 1024 * 1024))))
         let chunkSize = (total + Int64(chunkCount) - 1) / Int64(chunkCount)
         let partsDir = partsDirectory(id: id)
         try FileManager.default.createDirectory(
@@ -789,6 +789,7 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate {
         }
         progressHandler = progress
         let config = URLSessionConfiguration.default
+        config.httpMaximumConnectionsPerHost = 32
         config.timeoutIntervalForRequest = 60
         config.timeoutIntervalForResource = 3600
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)

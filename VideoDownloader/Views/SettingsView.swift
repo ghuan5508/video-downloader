@@ -7,6 +7,9 @@ struct SettingsView: View {
     @AppStorage("baiduCookie") private var baiduCookie = ""
     @AppStorage("quarkCookie") private var quarkCookie = ""
     @AppStorage("aliCookie") private var aliCookie = ""
+    @AppStorage("ucCookie") private var ucCookie = ""
+    @AppStorage("pan123Cookie") private var pan123Cookie = ""
+    @State private var panAccountExpanded = false
     @State private var downloadsSize: Int64 = 0
     @State private var showClearDownloads = false
     @State private var showClearHistory = false
@@ -52,13 +55,17 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    loginRow(.quark, cookie: quarkCookie)
-                    loginRow(.baidu, cookie: baiduCookie)
-                    cookieField("夸克 Cookie（手动填写，一般不用）", text: $quarkCookie)
-                    cookieField("百度 Cookie（手动填写，一般不用）", text: $baiduCookie)
-                    cookieField("阿里云盘 Cookie（手动填写）", text: $aliCookie)
-                } header: {
-                    Text("网盘账号（可选）")
+                    DisclosureGroup("网盘账号登录", isExpanded: $panAccountExpanded) {
+                        loginRow(.quark, cookie: quarkCookie)
+                        loginRow(.baidu, cookie: baiduCookie)
+                        loginRow(.uc, cookie: ucCookie)
+                        loginRow(.pan123, cookie: pan123Cookie)
+                        cookieField("夸克 Cookie（手动填写，一般不用）", text: $quarkCookie)
+                        cookieField("百度 Cookie（手动填写，一般不用）", text: $baiduCookie)
+                        cookieField("阿里云盘 Cookie（手动填写）", text: $aliCookie)
+                        cookieField("UC Cookie（手动填写，一般不用）", text: $ucCookie)
+                        cookieField("123 Cookie（手动填写，一般不用）", text: $pan123Cookie)
+                    }
                 } footer: {
                     Text("不用电脑：点上面的登录，在官方页面用手机号或扫码登录一次，App 会自动记住登录状态，之后网盘下载按你的账号权限跑。百度 SVIP 满速，非会员依然限速；夸克免费账号也能下。登录信息只存在这台手机的 App 里，不会上传。不登录也能用，只是按游客权限下载，大文件可能被拦。")
                 }
@@ -75,6 +82,9 @@ struct SettingsView: View {
                     supportRow("百度网盘", detail: "分享链接解析，非会员限速是百度卡的", ok: true)
                     supportRow("夸克网盘", detail: "分享链接解析下载", ok: true)
                     supportRow("阿里云盘", detail: "分享链接解析下载", ok: true)
+                    supportRow("123云盘", detail: "分享链接解析下载", ok: true)
+                    supportRow("蓝奏云", detail: "分享链接解析下载", ok: true)
+                    supportRow("UC网盘", detail: "分享链接解析下载", ok: true)
                     supportRow("视频直链", detail: "mp4 / mov / m3u8 等", ok: true)
                     supportRow("任意网站", detail: "内置浏览器嗅探，加密流除外", ok: true)
                 }
@@ -102,7 +112,9 @@ struct SettingsView: View {
                     case .quark: quarkCookie = cookie
                     case .baidu: baiduCookie = cookie
                     case .ali: aliCookie = cookie
-                    case .xunlei, .unknown: break
+                    case .uc: ucCookie = cookie
+                    case .pan123: pan123Cookie = cookie
+                    case .xunlei, .lanzou, .unknown: break
                     }
                 }
             }

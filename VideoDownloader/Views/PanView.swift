@@ -67,7 +67,7 @@ struct PanView: View {
                 Text("粘贴网盘分享链接，选文件下载")
                     .font(.headline)
                     .foregroundColor(.white)
-                Text("百度 · 夸克 · 阿里云盘")
+                Text("百度 · 夸克 · 阿里 · 123 · 蓝奏 · UC")
                     .font(.subheadline)
                     .foregroundColor(.white.opacity(0.85))
             }
@@ -332,11 +332,32 @@ struct PanView: View {
         downloadingID = file.id
         Task {
             do {
-                let (url, headers) = try await PanExtractor.downloadURL(
+                // Collect every route, speed-test each, download via
+                // the fastest one.
+                let candidates = await PanExtractor.downloadCandidates(
                     share: share, file: file)
+                guard !candidates.isEmpty else {
+                    throw ExtractError.message("没拿到下载地址，稍后再试或先在设置里登录网盘账号")
+                }
+                var best = candidates[0]
+                var bestSpeed: Double = -1
+                if candidates.count > 1 {
+                    for candidate in candidates {
+                        let speed = await SpeedProbe.measure(
+                            url: candidate.url, headers: candidate.headers) ?? 0
+                        if speed > bestSpeed {
+                            bestSpeed = speed
+                            best = candidate
+                        }
+                    }
+                }
+                let (url, headers) = (best.url, best.headers)
+                let routeLabel = bestSpeed > 0
+                    ? "\(share.sourceName) · \(best.name) \(Helpers.formatBytes(Int64(bestSpeed)))/s"
+                    : share.sourceName
                 let ext = (file.name as NSString).pathExtension.lowercased()
                 let format = VideoFormat(
-                    qualityLabel: share.sourceName,
+                    qualityLabel: routeLabel,
                     url: url,
                     sizeBytes: file.sizeBytes > 0 ? file.sizeBytes : nil,
                     headers: headers,

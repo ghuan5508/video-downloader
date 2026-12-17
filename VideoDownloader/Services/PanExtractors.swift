@@ -8,6 +8,8 @@ struct PanFile: Identifiable {
     let isFolder: Bool
     /// Opaque per-platform token needed to fetch the download URL.
     var token: String = ""
+    /// Parent folder id inside the share (Quark save-to-drive needs it).
+    var parentID: String = "0"
 }
 
 /// A parsed cloud-drive share.
@@ -22,7 +24,7 @@ struct PanShare {
 
 enum PanPlatform: Identifiable {
     var id: String { displayName }
-    case baidu, quark, ali, xunlei, unknown
+    case baidu, quark, ali, xunlei, pan123, lanzou, uc, unknown
 
     var displayName: String {
         switch self {
@@ -30,6 +32,9 @@ enum PanPlatform: Identifiable {
         case .quark: return "夸克网盘"
         case .ali: return "阿里云盘"
         case .xunlei: return "迅雷云盘"
+        case .pan123: return "123云盘"
+        case .lanzou: return "蓝奏云"
+        case .uc: return "UC网盘"
         case .unknown: return "网盘"
         }
     }
@@ -40,6 +45,10 @@ enum PanPlatform: Identifiable {
         if host.contains("quark.cn") { return .quark }
         if host.contains("aliyundrive.com") || host.contains("alipan.com") { return .ali }
         if host.contains("xunlei.com") { return .xunlei }
+        if host.contains("123pan.com") || host.contains("123684.com")
+            || host.contains("123865.com") || host.contains("123592.com") { return .pan123 }
+        if host.contains("lanzou") || host.contains("lanzoup.com") { return .lanzou }
+        if host.contains("drive.uc.cn") { return .uc }
         return .unknown
     }
 
@@ -52,12 +61,28 @@ enum PanPlatform: Identifiable {
 /// only in this app's UserDefaults on their device). With a member
 /// account cookie, pan downloads run at member speed.
 enum PanCookies {
+    static func hasCookie(for platform: PanPlatform) -> Bool {
+        let key: String
+        switch platform {
+        case .baidu: key = "baiduCookie"
+        case .quark: key = "quarkCookie"
+        case .ali: key = "aliCookie"
+        case .uc: key = "ucCookie"
+        case .pan123: key = "pan123Cookie"
+        case .xunlei, .lanzou, .unknown: return false
+        }
+        let value = UserDefaults.standard.string(forKey: key) ?? ""
+        return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     static func cookie(for platform: PanPlatform) -> String? {
         let key: String
         switch platform {
         case .baidu: key = "baiduCookie"
         case .quark: key = "quarkCookie"
         case .ali: key = "aliCookie"
+        case .uc: key = "ucCookie"
+        case .pan123: key = "pan123Cookie"
         default: return nil
         }
         let value = UserDefaults.standard.string(forKey: key)?
@@ -84,10 +109,16 @@ enum PanExtractor {
             return try await AliPan.parse(url: url, passcode: passcode)
         case .baidu:
             return try await BaiduPan.parse(url: url, passcode: passcode)
+        case .pan123:
+            return try await Pan123.parse(url: url, passcode: passcode)
+        case .lanzou:
+            return try await LanzouPan.parse(url: url, passcode: passcode)
+        case .uc:
+            return try await UCPan.parse(url: url, passcode: passcode)
         case .xunlei:
             throw ExtractError.message("迅雷云盘分享必须登录账号才能解析，暂时不支持。可以先把文件转存到夸克/阿里再分享出来下")
         case .unknown:
-            throw ExtractError.message("没认出这个网盘链接。目前支持百度、夸克、阿里云盘的分享链接")
+            throw ExtractError.message("没认出这个网盘链接。目前支持百度、夸克、阿里、123、蓝奏、UC 网盘的分享链接")
         }
     }
 
@@ -99,6 +130,10 @@ enum PanExtractor {
             return try await AliPan.list(share: share, parentID: folder.id)
         case .baidu:
             return try await BaiduPan.list(share: share, path: folder.token)
+        case .pan123:
+            return try await Pan123.list(share: share, parentID: folder.id)
+        case .uc:
+            return try await UCPan.list(share: share, parentID: folder.id)
         default:
             return []
         }
@@ -113,9 +148,39 @@ enum PanExtractor {
             return try await AliPan.download(share: share, file: file)
         case .baidu:
             return try await BaiduPan.download(share: share, file: file)
+        case .pan123:
+            return try await Pan123.download(share: share, file: file)
+        case .lanzou:
+            return try await LanzouPan.download(share: share, file: file)
+        case .uc:
+            return try await UCPan.download(share: share, file: file)
         default:
             throw ExtractError.message("不支持这个网盘")
         }
+    }
+
+    /// All download routes for a file, for speed testing. Most pans
+    /// have one route; Quark logged-in has save-to-drive + share link.
+    static func downloadCandidates(share: PanShare, file: PanFile) async -> [(name: String, url: URL, headers: [String: String])] {
+        var candidates: [(name: String, url: URL, headers: [String: String])] = []
+        if PanPlatform.detect(url: share.pageURL) == .quark,
+           PanCookies.hasCookie(for: .quark),
+           let saved = try? await QuarkPan.downloadViaSave(share: share, file: file) {
+            candidates.append((name: "转存直链", url: saved.0, headers: saved.1))
+        }
+        let direct: (URL, [String: String])?
+        if PanPlatform.detect(url: share.pageURL) == .quark {
+            direct = try? await QuarkPan.downloadShareRoute(share: share, file: file)
+        } else {
+            direct = try? await downloadURL(share: share, file: file)
+        }
+        if let direct {
+            let name = candidates.isEmpty ? "直链" : "分享直链"
+            if !candidates.contains(where: { $0.url == direct.0 }) {
+                candidates.append((name: name, url: direct.0, headers: direct.1))
+            }
+        }
+        return candidates
     }
 
     static func jsonPost(url: URL, body: [String: Any],
@@ -186,14 +251,24 @@ enum QuarkPan {
                 name: (item["file_name"] as? String) ?? "未命名",
                 sizeBytes: (item["size"] as? NSNumber)?.int64Value ?? 0,
                 isFolder: (item["dir"] as? Bool) ?? ((item["file_type"] as? Int) == 0),
-                token: (item["share_fid_token"] as? String) ?? ""
+                token: (item["share_fid_token"] as? String) ?? "",
+                parentID: parentID
             )
         }
     }
 
     static func download(share: PanShare, file: PanFile) async throws -> (URL, [String: String]) {
-        // file/download with share credentials: guest route for small
-        // files, account route when the user filled in their cookie.
+        if PanCookies.hasCookie(for: .quark) {
+            if let result = try? await downloadViaSave(share: share, file: file) {
+                return result
+            }
+        }
+        return try await downloadShareRoute(share: share, file: file)
+    }
+
+    /// file/download with share credentials: guest route for small
+    /// files, account route when the user filled in their cookie.
+    static func downloadShareRoute(share: PanShare, file: PanFile) async throws -> (URL, [String: String]) {
         let apiURL = URL(string: "https://drive-pc.quark.cn/1/clouddrive/file/download?pr=ucpro&fr=pc&sys=win32&ve=3.23.2")!
         let body: [String: Any] = [
             "fids": [file.id],
@@ -239,6 +314,64 @@ enum QuarkPan {
             downloadHeaders["Cookie"] = String(pugs)
         }
         return (url, downloadHeaders)
+    }
+
+    /// Save the shared file into the user's own drive, then fetch the
+    /// own-file direct link. The saved copy stays in the user's drive.
+    static func downloadViaSave(share: PanShare, file: PanFile) async throws -> (URL, [String: String]) {
+        let saveURL = URL(string: "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/save?pr=ucpro&fr=pc")!
+        let saveJSON = try await PanExtractor.jsonPost(
+            url: saveURL,
+            body: [
+                "pwd_id": share.session["pwd_id"] ?? "",
+                "stoken": share.session["stoken"] ?? "",
+                "pdir_fid": file.parentID,
+                "to_pdir_fid": "0",
+                "fid_list": [file.id],
+                "fid_token_list": [file.token],
+                "scene": "link"
+            ],
+            headers: headers)
+        guard let saveData = saveJSON["data"] as? [String: Any] else {
+            throw ExtractError.message("夸克转存失败")
+        }
+        var savedFID = ((saveData["save_as"] as? [String: Any])?["save_as_top_fids"] as? [String])?.first
+        if savedFID == nil, let taskID = saveData["task_id"] as? String, !taskID.isEmpty {
+            savedFID = try await pollSaveTask(taskID: taskID)
+        }
+        guard let fid = savedFID, !fid.isEmpty else {
+            throw ExtractError.message("夸克转存没完成")
+        }
+        let apiURL = URL(string: "https://drive-pc.quark.cn/1/clouddrive/file/download?pr=ucpro&fr=pc&sys=win32&ve=3.23.2")!
+        let json = try await PanExtractor.jsonPost(
+            url: apiURL,
+            body: ["fids": [fid]],
+            headers: headers)
+        guard let list = json["data"] as? [[String: Any]],
+              let raw = list.first?["download_url"] as? String,
+              let url = URL(string: raw) else {
+            throw ExtractError.message("夸克直链获取失败")
+        }
+        return (url, headers)
+    }
+
+    private static func pollSaveTask(taskID: String) async throws -> String? {
+        let encoded = taskID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? taskID
+        let taskURL = URL(string: "https://drive-pc.quark.cn/1/clouddrive/task?pr=ucpro&fr=pc&task_id=\(encoded)&retry_index=0")!
+        for _ in 0..<15 {
+            let (data, _) = try await HTTP.data(for: taskURL, headers: headers)
+            if let json = HTTP.jsonObject(data),
+               let payload = json["data"] as? [String: Any] {
+                let finished = ((payload["finished_at"] as? NSNumber)?.int64Value ?? 0) > 0
+                    || (payload["status"] as? Int) == 2
+                    || (payload["task_status"] as? Int) == 2
+                if finished {
+                    return ((payload["save_as"] as? [String: Any])?["save_as_top_fids"] as? [String])?.first
+                }
+            }
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        return nil
     }
 }
 
@@ -414,6 +547,276 @@ enum BaiduPan {
               let url = URL(string: dlink) else {
             throw ExtractError.message("百度网盘没给下载地址，可能需要登录百度账号")
         }
+        var downloadHeaders = headers
+        downloadHeaders["User-Agent"] = "netdisk;P2SP;3.0.0.8;netdisk;11.12.3;ANG-AN00;android-android;10.0;JSbridge4.4.0;jointBridge;1.1.0;"
+        return (url, downloadHeaders)
+    }
+}
+
+/// 123云盘 share API.
+enum Pan123 {
+    static var headers: [String: String] {
+        PanCookies.applying([
+            "Referer": "https://www.123pan.com/",
+            "User-Agent": HTTP.desktopUA,
+            "App-Version": "3",
+            "platform": "web"
+        ], platform: .pan123)
+    }
+
+    static func shareKey(from url: URL) -> String? {
+        let parts = url.path.split(separator: "/").map(String.init)
+        if let index = parts.firstIndex(of: "s"), index + 1 < parts.count {
+            return parts[index + 1]
+        }
+        return parts.last
+    }
+
+    static func parse(url: URL, passcode: String) async throws -> PanShare {
+        guard let key = shareKey(from: url) else {
+            throw ExtractError.message("123云盘链接不对")
+        }
+        var share = PanShare(
+            sourceName: "123云盘", title: "123云盘分享", pageURL: url,
+            files: [], session: ["share_key": key, "pwd": passcode])
+        let files = try await list(share: share, parentID: "0")
+        share = PanShare(
+            sourceName: share.sourceName, title: files.first?.name ?? "123云盘分享",
+            pageURL: url, files: files, session: share.session)
+        return share
+    }
+
+    static func list(share: PanShare, parentID: String) async throws -> [PanFile] {
+        let key = share.session["share_key"] ?? ""
+        let pwd = share.session["pwd"] ?? ""
+        let apiURL = URL(string: "https://www.123pan.com/api/share/get?limit=100&next=0&orderBy=share_id&orderDirection=desc&shareKey=\(key)&SharePwd=\(pwd)&ParentFileId=\(parentID)&Page=1")!
+        let json = try await PanExtractor.jsonPost(url: apiURL, body: [:], headers: headers)
+        guard let data = json["data"] as? [String: Any],
+              let list = data["InfoList"] as? [[String: Any]] else {
+            let message = json["message"] as? String
+            throw ExtractError.message("123云盘解析失败：\(message ?? "提取码不对或链接已失效")")
+        }
+        return list.map { item in
+            PanFile(
+                id: "\((item["FileId"] as? NSNumber)?.int64Value ?? 0)",
+                name: (item["FileName"] as? String) ?? "未命名",
+                sizeBytes: (item["Size"] as? NSNumber)?.int64Value ?? 0,
+                isFolder: ((item["Type"] as? NSNumber)?.intValue ?? 0) == 1,
+                token: "\((item["Etag"] as? String) ?? "")|\((item["S3KeyFlag"] as? String) ?? "")",
+                parentID: parentID
+            )
+        }
+    }
+
+    static func download(share: PanShare, file: PanFile) async throws -> (URL, [String: String]) {
+        let parts = file.token.split(separator: "|", maxSplits: 1).map(String.init)
+        let apiURL = URL(string: "https://www.123pan.com/api/share/download/info")!
+        let json = try await PanExtractor.jsonPost(
+            url: apiURL,
+            body: [
+                "Etag": parts.first ?? "",
+                "FileID": Int64(file.id) ?? 0,
+                "S3keyFlag": parts.count > 1 ? parts[1] : "",
+                "ShareKey": share.session["share_key"] ?? "",
+                "Size": file.sizeBytes
+            ],
+            headers: headers)
+        guard let data = json["data"] as? [String: Any],
+              let raw = data["DownloadURL"] as? String,
+              let url = URL(string: raw) else {
+            let message = json["message"] as? String
+            throw ExtractError.message("123云盘没给下载地址：\(message ?? "大文件可能需要登录123账号")")
+        }
         return (url, headers)
+    }
+}
+
+/// 蓝奏云 share page scraping (single file / password file).
+enum LanzouPan {
+    static var headers: [String: String] {
+        ["Referer": "https://www.lanzou.com/", "User-Agent": HTTP.desktopUA]
+    }
+
+    static func parse(url: URL, passcode: String) async throws -> PanShare {
+        let (data, _) = try await HTTP.data(for: url, headers: headers)
+        let html = String(decoding: data, as: UTF8.self)
+        var name = "蓝奏云文件"
+        if let title = HTTP.firstMatch("<title>([^<]+)</title>", in: html, group: 1) {
+            name = title.replacingOccurrences(of: " - 蓝奏云", with: "")
+                .trimmingCharacters(in: .whitespaces)
+        }
+        var size: Int64 = 0
+        if let sizeText = HTTP.firstMatch("文件大小：</span>([^<]+)", in: html, group: 1) {
+            size = parseSize(sizeText)
+        }
+        let file = PanFile(id: url.absoluteString, name: name, sizeBytes: size, isFolder: false)
+        return PanShare(
+            sourceName: "蓝奏云", title: name, pageURL: url,
+            files: [file], session: ["pwd": passcode])
+    }
+
+    static func download(share: PanShare, file: PanFile) async throws -> (URL, [String: String]) {
+        let pageURL = share.pageURL
+        let host = pageURL.host ?? "www.lanzou.com"
+        let (data, _) = try await HTTP.data(for: pageURL, headers: headers)
+        var html = String(decoding: data, as: UTF8.self)
+        // Non-password files hide the real page in an iframe.
+        if let iframe = HTTP.firstMatch("src=\"(/[^\"]+)\"[^>]*name=\"n_down\"", in: html, group: 1)
+            ?? HTTP.firstMatch("<iframe[^>]+src=\"([^\"]+)\"", in: html, group: 1) {
+            let iframeURL = iframe.hasPrefix("http")
+                ? URL(string: iframe)!
+                : URL(string: "https://\(host)\(iframe)")!
+            let (iframeData, _) = try await HTTP.data(for: iframeURL, headers: headers)
+            html = String(decoding: iframeData, as: UTF8.self)
+        }
+        guard let sign = HTTP.firstMatch("'sign':'([^']+)'", in: html, group: 1)
+            ?? HTTP.firstMatch("var sign = '([^']+)'", in: html, group: 1)
+            ?? HTTP.firstMatch("sign = '([^']+)'", in: html, group: 1) else {
+            throw ExtractError.message("蓝奏云解析失败，链接可能已失效")
+        }
+        var bodyText = "action=downprocess&sign=\(sign)&ves=1"
+        let pwd = share.session["pwd"] ?? ""
+        if !pwd.isEmpty {
+            bodyText += "&p=\(pwd)"
+        }
+        let apiURL = URL(string: "https://\(host)/ajaxm.php")!
+        var requestHeaders = headers
+        requestHeaders["Referer"] = pageURL.absoluteString
+        let (responseData, _) = try await HTTP.post(
+            for: apiURL, body: Data(bodyText.utf8),
+            contentType: "application/x-www-form-urlencoded",
+            headers: requestHeaders)
+        guard let json = HTTP.jsonObject(responseData),
+              let dom = json["dom"] as? String,
+              let path = json["url"] as? String,
+              let url = URL(string: "\(dom)/file/\(path)") else {
+            let message = HTTP.jsonObject(responseData)?["inf"] as? String
+            throw ExtractError.message("蓝奏云没给下载地址：\(message ?? "提取码不对或链接已失效")")
+        }
+        return (url, requestHeaders)
+    }
+
+    private static func parseSize(_ text: String) -> Int64 {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        let number = Double(trimmed.filter { $0.isNumber || $0 == "." }) ?? 0
+        if trimmed.contains("G") { return Int64(number * 1024 * 1024 * 1024) }
+        if trimmed.contains("M") { return Int64(number * 1024 * 1024) }
+        if trimmed.contains("K") { return Int64(number * 1024) }
+        return Int64(number)
+    }
+}
+
+/// UC网盘 share API (same family as Quark).
+enum UCPan {
+    static var headers: [String: String] {
+        PanCookies.applying(
+            ["Referer": "https://drive.uc.cn/", "User-Agent": QuarkPan.electronUA],
+            platform: .uc)
+    }
+
+    static func parse(url: URL, passcode: String) async throws -> PanShare {
+        let parts = url.path.split(separator: "/").map(String.init)
+        guard let index = parts.firstIndex(of: "s"), index + 1 < parts.count else {
+            throw ExtractError.message("UC网盘链接不对")
+        }
+        let pwdID = parts[index + 1]
+        let tokenURL = URL(string: "https://drive.uc.cn/1/clouddrive/share/sharepage/token?pr=UCBrowser&fr=pc")!
+        let tokenJSON = try await PanExtractor.jsonPost(
+            url: tokenURL,
+            body: ["pwd_id": pwdID, "passcode": passcode],
+            headers: headers)
+        guard let data = tokenJSON["data"] as? [String: Any],
+              let stoken = data["stoken"] as? String else {
+            let message = tokenJSON["message"] as? String
+            throw ExtractError.message("UC网盘解析失败：\(message ?? "提取码不对或链接已失效")")
+        }
+        var share = PanShare(
+            sourceName: "UC网盘", title: (data["title"] as? String) ?? "UC分享",
+            pageURL: url, files: [],
+            session: ["pwd_id": pwdID, "stoken": stoken])
+        let files = try await list(share: share, parentID: "0")
+        share = PanShare(
+            sourceName: share.sourceName, title: share.title,
+            pageURL: url, files: files, session: share.session)
+        return share
+    }
+
+    static func list(share: PanShare, parentID: String) async throws -> [PanFile] {
+        let pwdID = share.session["pwd_id"] ?? ""
+        let stoken = share.session["stoken"] ?? ""
+        let encodedToken = stoken.addingPercentEncoding(
+            withAllowedCharacters: .urlQueryAllowed) ?? stoken
+        let listURL = URL(string: "https://drive.uc.cn/1/clouddrive/share/sharepage/detail?pr=UCBrowser&fr=pc&pwd_id=\(pwdID)&stoken=\(encodedToken)&pdir_fid=\(parentID)&force=0&_page=1&_size=100&_fetch_banner=0&_fetch_share=0&_fetch_total=1&_sort=file_type:asc,file_name:asc")!
+        let (data, _) = try await HTTP.data(for: listURL, headers: headers)
+        guard let json = HTTP.jsonObject(data),
+              let payload = json["data"] as? [String: Any],
+              let list = payload["list"] as? [[String: Any]] else {
+            throw ExtractError.message("UC网盘文件列表获取失败，稍后再试")
+        }
+        return list.map { item in
+            PanFile(
+                id: (item["fid"] as? String) ?? UUID().uuidString,
+                name: (item["file_name"] as? String) ?? "未命名",
+                sizeBytes: (item["size"] as? NSNumber)?.int64Value ?? 0,
+                isFolder: (item["dir"] as? Bool) ?? ((item["file_type"] as? Int) == 0),
+                token: (item["share_fid_token"] as? String) ?? "",
+                parentID: parentID
+            )
+        }
+    }
+
+    static func download(share: PanShare, file: PanFile) async throws -> (URL, [String: String]) {
+        let apiURL = URL(string: "https://drive.uc.cn/1/clouddrive/file/download?pr=UCBrowser&fr=pc")!
+        let json = try await PanExtractor.jsonPost(
+            url: apiURL,
+            body: [
+                "fids": [file.id],
+                "fids_token": [file.token],
+                "pwd_id": share.session["pwd_id"] ?? "",
+                "stoken": share.session["stoken"] ?? "",
+                "speedup_session": "",
+                "token": ""
+            ],
+            headers: headers)
+        guard let list = json["data"] as? [[String: Any]],
+              let raw = list.first?["download_url"] as? String,
+              let url = URL(string: raw) else {
+            let message = json["message"] as? String
+            throw ExtractError.message("UC网盘没给下载地址：\(message ?? "可能需要登录UC账号")")
+        }
+        return (url, headers)
+    }
+}
+
+
+/// Measures a download route's speed by pulling the first chunk.
+enum SpeedProbe {
+    /// Bytes per second for the first ~1MB, nil when unreachable.
+    static func measure(url: URL, headers: [String: String]) async -> Double? {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 6
+        for (key, value) in headers {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        request.setValue("bytes=0-1048575", forHTTPHeaderField: "Range")
+        let start = Date()
+        var received: Int64 = 0
+        do {
+            let (bytes, response) = try await URLSession.shared.bytes(for: request)
+            guard let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            for try await _ in bytes {
+                received += 1
+                if received >= 1_048_576 { break }
+                if Date().timeIntervalSince(start) > 4 { break }
+            }
+        } catch {
+            if received == 0 { return nil }
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        guard received > 0, elapsed > 0.05 else { return nil }
+        return Double(received) / elapsed
     }
 }
