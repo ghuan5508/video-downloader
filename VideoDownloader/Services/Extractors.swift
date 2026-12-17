@@ -256,6 +256,7 @@ enum BilibiliExtractor {
             pageURL = try await HTTP.resolveRedirect(url, headers: baseHeaders)
         }
         let text = pageURL.absoluteString
+        let requestedPage = firstMatch(#"[?&]p=(\d+)"#, in: text, group: 1).flatMap { Int($0) }
         let idParams: [String: String]
         if let bv = firstMatch(#"BV[0-9A-Za-z]{10}"#, in: text) {
             idParams = ["bvid": bv]
@@ -283,7 +284,9 @@ enum BilibiliExtractor {
         let duration = data["duration"] as? Int
         let author = (data["owner"] as? [String: Any])?["name"] as? String
         let pages = data["pages"] as? [[String: Any]] ?? []
-        guard let cid = (pages.first?["cid"] as? Int) ?? (data["cid"] as? Int) else {
+        let pageIndex = max(0, (requestedPage ?? 1) - 1)
+        let page = pageIndex < pages.count ? pages[pageIndex] : pages.first
+        guard let cid = (page?["cid"] as? Int) ?? (data["cid"] as? Int) else {
             throw ExtractError.message("没拿到视频分P信息，稍后再试")
         }
         var playIDParams = idParams
@@ -299,7 +302,13 @@ enum BilibiliExtractor {
 
         let first = try await playURL(idParams: playIDParams, cid: cid, qn: 127)
         var formats: [VideoFormat] = []
+        var seenQualities: Set<Int> = []
         for (index, qn) in first.acceptQuality.enumerated() {
+            // Unauthenticated requests above the granted quality all
+            // return the same rendition; only offer real distinct ones.
+            if qn > first.quality && seenQualities.contains(first.quality) {
+                continue
+            }
             let label = index < first.acceptDescription.count
                 ? first.acceptDescription[index]
                 : "清晰度 \(qn)"
@@ -312,6 +321,8 @@ enum BilibiliExtractor {
                 continue
             }
             guard let firstURL = result.durlURLs.first else { continue }
+            if seenQualities.contains(result.quality) { continue }
+            seenQualities.insert(result.quality)
             formats.append(VideoFormat(
                 qualityLabel: label,
                 url: firstURL,
@@ -328,7 +339,7 @@ enum BilibiliExtractor {
 
         var note: String? = nil
         if pages.count > 1 {
-            note = "这是多P视频（共 \(pages.count) P），当前下载第 1 P"
+            note = "这是多P视频（共 \(pages.count) P），当前下载第 \(pageIndex + 1) P"
         } else if (first.acceptQuality.max() ?? 0) <= 64 {
             note = "未登录状态下 B站只给到这个清晰度"
         }
@@ -447,7 +458,7 @@ enum DouyinExtractor {
 
         var formats: [VideoFormat] = []
         let noWatermark = playString.replacingOccurrences(of: "playwm", with: "play")
-        for (label, ratio) in [("1080P · 无水印", "1080p"), ("720P · 无水印", "720p")] {
+        for (label, ratio) in [("高清 · 无水印", "1080p"), ("标清 · 无水印", "720p")] {
             let variant = setRatio(noWatermark, ratio: ratio)
             if let u = URL(string: variant) {
                 formats.append(VideoFormat(

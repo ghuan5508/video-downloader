@@ -91,6 +91,8 @@ enum PanCookies {
         case .ali: key = "aliCookie"
         case .uc: key = "ucCookie"
         case .pan123: key = "pan123Cookie"
+        case .tianyi: key = "tianyiCookie"
+        case .xunlei: key = "xunleiCookie"
         default: return nil
         }
         let value = UserDefaults.standard.string(forKey: key)?
@@ -102,9 +104,25 @@ enum PanCookies {
                          platform: PanPlatform) -> [String: String] {
         var result = headers
         if let cookie = cookie(for: platform) {
-            result["Cookie"] = cookie
+            if platform == .pan123 {
+                // 123 captured value is an Authorization token, not cookies.
+                let token = cookie
+                    .replacingOccurrences(of: "Authorization=", with: "")
+                    .split(separator: ";").first.map(String.init) ?? cookie
+                result["Authorization"] = token.hasPrefix("Bearer ") ? token : "Bearer \(token)"
+            } else {
+                result["Cookie"] = cookie
+            }
         }
         return result
+    }
+}
+
+extension String {
+    var formEncoded: String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return addingPercentEncoding(withAllowedCharacters: allowed) ?? self
     }
 }
 
@@ -260,16 +278,25 @@ enum QuarkPan {
     static func list(share: PanShare, parentID: String) async throws -> [PanFile] {
         let pwdID = share.session["pwd_id"] ?? ""
         let stoken = share.session["stoken"] ?? ""
-        let encodedToken = stoken.addingPercentEncoding(
-            withAllowedCharacters: .urlQueryAllowed) ?? stoken
-        let listURL = URL(string: "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/detail?pr=ucpro&fr=pc&pwd_id=\(pwdID)&stoken=\(encodedToken)&pdir_fid=\(parentID)&force=0&_page=1&_size=100&_fetch_banner=0&_fetch_share=0&_fetch_total=1&_sort=file_type:asc,file_name:asc")!
-        let (data, _) = try await HTTP.data(for: listURL, headers: headers)
-        guard let json = HTTP.jsonObject(data),
-              let payload = json["data"] as? [String: Any],
-              let list = payload["list"] as? [[String: Any]] else {
-            throw ExtractError.message("夸克文件列表获取失败，稍后再试")
+        let encodedToken = stoken.formEncoded
+        var all: [[String: Any]] = []
+        var page = 1
+        while page <= 20 {
+            let listURL = URL(string: "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/detail?pr=ucpro&fr=pc&pwd_id=\(pwdID)&stoken=\(encodedToken)&pdir_fid=\(parentID)&force=0&_page=\(page)&_size=100&_fetch_banner=0&_fetch_share=0&_fetch_total=1&_sort=file_type:asc,file_name:asc")!
+            let (data, _) = try await HTTP.data(for: listURL, headers: headers)
+            guard let json = HTTP.jsonObject(data),
+                  let payload = json["data"] as? [String: Any],
+                  let list = payload["list"] as? [[String: Any]] else {
+                if page == 1 {
+                    throw ExtractError.message("夸克文件列表获取失败，稍后再试")
+                }
+                break
+            }
+            all.append(contentsOf: list)
+            if list.count < 100 { break }
+            page += 1
         }
-        return list.map { item in
+        return all.map { item in
             PanFile(
                 id: (item["fid"] as? String) ?? UUID().uuidString,
                 name: (item["file_name"] as? String) ?? "未命名",
@@ -497,7 +524,7 @@ enum BaiduPan {
         // Verify extraction code first so the BDCLND cookie is set.
         if !passcode.isEmpty {
             let verifyURL = URL(string: "https://pan.baidu.com/share/verify?surl=\(surl)&t=\(Int(Date().timeIntervalSince1970 * 1000))&channel=chunlei&web=1&app_id=250528")!
-            let body = Data("pwd=\(passcode)&vcode=&vcode_str=".utf8)
+            let body = Data("pwd=\(passcode.formEncoded)&vcode=&vcode_str=".utf8)
             let (verifyData, _) = try await HTTP.post(
                 for: verifyURL, body: body,
                 contentType: "application/x-www-form-urlencoded",
@@ -537,7 +564,7 @@ enum BaiduPan {
         let uk = share.session["uk"] ?? ""
         let encodedPath = path.addingPercentEncoding(
             withAllowedCharacters: .urlQueryAllowed) ?? path
-        let listURL = URL(string: "https://pan.baidu.com/share/list?shareid=\(shareID)&uk=\(uk)&order=other&desc=1&showempty=0&web=1&page=1&num=100&dir=\(encodedPath)")!
+        let listURL = URL(string: "https://pan.baidu.com/share/list?shareid=\(shareID)&uk=\(uk)&order=other&desc=1&showempty=0&web=1&page=1&num=1000&dir=\(encodedPath)")!
         let (data, _) = try await HTTP.data(for: listURL, headers: headers)
         guard let json = HTTP.jsonObject(data),
               let list = json["list"] as? [[String: Any]] else {
@@ -613,7 +640,7 @@ enum Pan123 {
     static func list(share: PanShare, parentID: String) async throws -> [PanFile] {
         let key = share.session["share_key"] ?? ""
         let pwd = share.session["pwd"] ?? ""
-        let apiURL = URL(string: "https://www.123pan.com/api/share/get?limit=100&next=0&orderBy=share_id&orderDirection=desc&shareKey=\(key)&SharePwd=\(pwd)&ParentFileId=\(parentID)&Page=1")!
+        let apiURL = URL(string: "https://www.123pan.com/api/share/get?limit=1000&next=0&orderBy=share_id&orderDirection=desc&shareKey=\(key)&SharePwd=\(pwd.formEncoded)&ParentFileId=\(parentID)&Page=1")!
         let json = try await PanExtractor.jsonPost(url: apiURL, body: [:], headers: headers)
         guard let data = json["data"] as? [String: Any],
               let list = data["InfoList"] as? [[String: Any]] else {
@@ -780,7 +807,7 @@ enum UCPan {
         let stoken = share.session["stoken"] ?? ""
         let encodedToken = stoken.addingPercentEncoding(
             withAllowedCharacters: .urlQueryAllowed) ?? stoken
-        let listURL = URL(string: "https://drive.uc.cn/1/clouddrive/share/sharepage/detail?pr=UCBrowser&fr=pc&pwd_id=\(pwdID)&stoken=\(encodedToken)&pdir_fid=\(parentID)&force=0&_page=1&_size=100&_fetch_banner=0&_fetch_share=0&_fetch_total=1&_sort=file_type:asc,file_name:asc")!
+        let listURL = URL(string: "https://drive.uc.cn/1/clouddrive/share/sharepage/detail?pr=UCBrowser&fr=pc&pwd_id=\(pwdID)&stoken=\(encodedToken)&pdir_fid=\(parentID)&force=0&_page=1&_size=1000&_fetch_banner=0&_fetch_share=0&_fetch_total=1&_sort=file_type:asc,file_name:asc")!
         let (data, _) = try await HTTP.data(for: listURL, headers: headers)
         guard let json = HTTP.jsonObject(data),
               let payload = json["data"] as? [String: Any],
@@ -834,33 +861,29 @@ enum SpeedProbe {
         }
         request.setValue("bytes=0-1048575", forHTTPHeaderField: "Range")
         let start = Date()
-        var received: Int64 = 0
         do {
-            let (bytes, response) = try await URLSession.shared.bytes(for: request)
+            let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode) else {
+                  (200...299).contains(http.statusCode), !data.isEmpty else {
                 return nil
             }
-            for try await _ in bytes {
-                received += 1
-                if received >= 1_048_576 { break }
-                if Date().timeIntervalSince(start) > 4 { break }
-            }
+            let elapsed = Date().timeIntervalSince(start)
+            guard elapsed > 0.05 else { return nil }
+            return Double(min(data.count, 1_048_576)) / elapsed
         } catch {
-            if received == 0 { return nil }
+            return nil
         }
-        let elapsed = Date().timeIntervalSince(start)
-        guard received > 0, elapsed > 0.05 else { return nil }
-        return Double(received) / elapsed
     }
 }
 
 /// 天翼云盘 share API.
 enum TianyiPan {
     static var headers: [String: String] {
-        ["Referer": "https://cloud.189.cn/",
-         "User-Agent": HTTP.desktopUA,
-         "Accept": "application/json;charset=UTF-8"]
+        PanCookies.applying(
+            ["Referer": "https://cloud.189.cn/",
+             "User-Agent": HTTP.desktopUA,
+             "Accept": "application/json;charset=UTF-8"],
+            platform: .tianyi)
     }
 
     static func shareCode(from url: URL) -> String? {
@@ -880,7 +903,7 @@ enum TianyiPan {
         guard let code = shareCode(from: url) else {
             throw ExtractError.message("天翼云盘链接不对")
         }
-        let infoURL = URL(string: "https://cloud.189.cn/api/open/share/getShareInfoByCodeV2.action?shareCode=\(code)&accessCode=\(passcode)")!
+        let infoURL = URL(string: "https://cloud.189.cn/api/open/share/getShareInfoByCodeV2.action?shareCode=\(code)&accessCode=\(passcode.formEncoded)")!
         let (data, _) = try await HTTP.data(for: infoURL, headers: headers)
         guard let json = HTTP.jsonObject(data),
               (json["res_code"] as? Int) == 0,
@@ -916,7 +939,7 @@ enum TianyiPan {
     static func list(share: PanShare, parentID: String) async throws -> [PanFile] {
         let shareID = share.session["share_id"] ?? ""
         let pwd = share.session["pwd"] ?? ""
-        let listURL = URL(string: "https://cloud.189.cn/api/open/share/listShareDir.action?shareId=\(shareID)&fileId=\(parentID)&accessCode=\(pwd)&isFolder=true&orderBy=lastOpTime&order=DESC&pageNum=1&pageSize=100")!
+        let listURL = URL(string: "https://cloud.189.cn/api/open/share/listShareDir.action?shareId=\(shareID)&fileId=\(parentID)&accessCode=\(pwd.formEncoded)&isFolder=true&orderBy=lastOpTime&order=DESC&pageNum=1&pageSize=1000")!
         let (data, _) = try await HTTP.data(for: listURL, headers: headers)
         guard let json = HTTP.jsonObject(data),
               let fileListAO = json["fileListAO"] as? [String: Any],
@@ -937,7 +960,7 @@ enum TianyiPan {
     static func download(share: PanShare, file: PanFile) async throws -> (URL, [String: String]) {
         let shareID = share.session["share_id"] ?? ""
         let pwd = share.session["pwd"] ?? ""
-        let apiURL = URL(string: "https://cloud.189.cn/api/open/share/getShareDownloadUrl.action?fileId=\(file.id)&shareId=\(shareID)&accessCode=\(pwd)")!
+        let apiURL = URL(string: "https://cloud.189.cn/api/open/share/getShareDownloadUrl.action?fileId=\(file.id)&shareId=\(shareID)&accessCode=\(pwd.formEncoded)")!
         let (data, _) = try await HTTP.data(for: apiURL, headers: headers)
         guard let json = HTTP.jsonObject(data),
               let raw = json["fileDownloadUrl"] as? String,
@@ -1065,7 +1088,7 @@ enum XunleiPan {
     static func list(share: PanShare, parentID: String) async throws -> [PanFile] {
         let id = share.session["share_id"] ?? ""
         let pwd = share.session["pwd"] ?? ""
-        var apiText = "https://api-pan.xunlei.com/drive/v1/share?share_id=\(id)&pass_code=\(pwd)&limit=100&pass_code_token=&page_token=&thumbnail_size=SIZE_SMALL"
+        var apiText = "https://api-pan.xunlei.com/drive/v1/share?share_id=\(id)&pass_code=\(pwd.formEncoded)&limit=1000&pass_code_token=&page_token=&thumbnail_size=SIZE_SMALL"
         if !parentID.isEmpty {
             apiText += "&parent_id=\(parentID)"
         }
@@ -1090,7 +1113,7 @@ enum XunleiPan {
     static func download(share: PanShare, file: PanFile) async throws -> (URL, [String: String]) {
         let id = share.session["share_id"] ?? ""
         let pwd = share.session["pwd"] ?? ""
-        let apiText = "https://api-pan.xunlei.com/drive/v1/share/detail?share_id=\(id)&pass_code=\(pwd)&file_id=\(file.id)"
+        let apiText = "https://api-pan.xunlei.com/drive/v1/share/detail?share_id=\(id)&pass_code=\(pwd.formEncoded)&file_id=\(file.id)"
         let (data, _) = try await HTTP.data(for: URL(string: apiText)!, headers: headers)
         guard let json = HTTP.jsonObject(data),
               let raw = (json["web_content_link"] as? String)

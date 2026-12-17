@@ -142,6 +142,14 @@ private struct PanLoginWebView: UIViewRepresentable {
                 domainKeyword = "xunlei.com"
                 requiredNames = ["sessionid"]
             }
+            if platform == .ali,
+               let token = UserDefaults.standard.string(forKey: "aliRefreshToken"),
+               !token.isEmpty, !finished {
+                finished = true
+                stopPolling()
+                DispatchQueue.main.async { self.onCaptured(token) }
+                return
+            }
             let relevant = cookies.filter { $0.domain.contains(domainKeyword) }
             let names = Set(relevant.map(\.name))
             guard requiredNames.allSatisfy({ names.contains($0) }) else { return }

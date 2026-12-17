@@ -43,6 +43,7 @@ struct ContentView: View {
                         UserDefaults.standard.set(true, forKey: "hidePanPathNotice")
                     }
                     manager.completionNotice = nil
+                    dontRemindAgain = false
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.purple)

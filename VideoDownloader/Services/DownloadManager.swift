@@ -12,6 +12,7 @@ final class DownloadManager: ObservableObject {
     @Published var completionNotice: String? = nil
 
     private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var taskGenerations: [UUID: Int] = [:]
     private var chunkProgress: [UUID: [Int: Int64]] = [:]
     private var lastProgressReport: [UUID: Date] = [:]
     private var lastProgressBytes: [UUID: Int64] = [:]
@@ -29,6 +30,8 @@ final class DownloadManager: ObservableObject {
     /// Move pre-existing Documents/Downloads + JSON into the new layout
     /// so the Files app only shows 网盘下载文件.
     private func migrateLegacyFiles() {
+        if UserDefaults.standard.bool(forKey: "legacyMigrationDone") { return }
+        UserDefaults.standard.set(true, forKey: "legacyMigrationDone")
         let fm = FileManager.default
         let docs = Helpers.documentsDirectory
         for name in ["downloads.json", "history.json"] {
@@ -47,9 +50,15 @@ final class DownloadManager: ObservableObject {
                 let to = Helpers.downloadsDirectory.appendingPathComponent(name)
                 if !fm.fileExists(atPath: to.path) {
                     try? fm.moveItem(at: from, to: to)
+                } else {
+                    let renamed = Helpers.downloadsDirectory
+                        .appendingPathComponent("旧-\(name)")
+                    try? fm.moveItem(at: from, to: renamed)
                 }
             }
-            try? fm.removeItem(at: oldDownloads)
+            if (try? fm.contentsOfDirectory(atPath: oldDownloads.path))?.isEmpty == true {
+                try? fm.removeItem(at: oldDownloads)
+            }
         }
     }
 
@@ -114,7 +123,7 @@ final class DownloadManager: ObservableObject {
             totalBytes: format.sizeBytes ?? 0
         )
         item.saveSubfolder = subfolder
-        let fileName = uniqueFileName(title: info.title, ext: format.fileExtension)
+        let fileName = uniqueFileName(title: info.title, ext: format.fileExtension, subfolder: subfolder)
         item.localFileName = subfolder.map { "\($0)/\(fileName)" } ?? fileName
         if let subfolder {
             try? FileManager.default.createDirectory(
@@ -130,13 +139,18 @@ final class DownloadManager: ObservableObject {
         return nil
     }
 
-    private func uniqueFileName(title: String, ext: String) -> String {
+    private func uniqueFileName(title: String, ext: String, subfolder: String? = nil) -> String {
         let base = Helpers.sanitizeFileName(title)
         var name = "\(base).\(ext)"
         var counter = 2
+        let dir = subfolder.map {
+            Helpers.downloadsDirectory.appendingPathComponent($0, isDirectory: true)
+        } ?? Helpers.downloadsDirectory
         while FileManager.default.fileExists(
-                atPath: Helpers.downloadsDirectory.appendingPathComponent(name).path)
-            || items.contains(where: { $0.localFileName == name }) {
+                atPath: dir.appendingPathComponent(name).path)
+            || items.contains(where: {
+                $0.localFileName == (subfolder.map { "\($0)/\(name)" } ?? name)
+            }) {
             name = "\(base) (\(counter)).\(ext)"
             counter += 1
         }
@@ -189,19 +203,26 @@ final class DownloadManager: ObservableObject {
     // MARK: - Task control
 
     func start(id: UUID) {
-        guard tasks[id] == nil,
-              let index = items.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        if items[index].state == .finished { return }
+        let previous = tasks[id]
+        previous?.cancel()
         items[index].state = .downloading
         items[index].errorMessage = nil
         save()
+        let generation = (taskGenerations[id] ?? 0) + 1
+        taskGenerations[id] = generation
         tasks[id] = Task { [weak self] in
-            await self?.runDownload(id: id)
+            // Wait for the previous run to fully exit before touching
+            // the same file, so pause->resume cannot double-write.
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await self?.runDownload(id: id, generation: generation)
         }
     }
 
     func pause(id: UUID) {
         tasks[id]?.cancel()
-        tasks[id] = nil
         update(id: id) { item in
             if item.state == .downloading || item.state == .waiting {
                 item.state = .paused
@@ -221,7 +242,6 @@ final class DownloadManager: ObservableObject {
 
     func cancel(id: UUID) {
         tasks[id]?.cancel()
-        tasks[id] = nil
         update(id: id) { item in
             item.state = .cancelled
             item.speedBytesPerSecond = 0
@@ -231,7 +251,6 @@ final class DownloadManager: ObservableObject {
 
     func delete(id: UUID) {
         tasks[id]?.cancel()
-        tasks[id] = nil
         if let item = items.first(where: { $0.id == id }),
            let name = item.localFileName {
             try? FileManager.default.removeItem(
@@ -311,8 +330,12 @@ final class DownloadManager: ObservableObject {
         }
     }
 
-    private func runDownload(id: UUID) async {
-        defer { tasks[id] = nil }
+    private func runDownload(id: UUID, generation: Int) async {
+        defer {
+            if taskGenerations[id] == generation {
+                tasks[id] = nil
+            }
+        }
         guard let current = item(id: id) else { return }
         do {
             if current.isHLS {
@@ -324,6 +347,8 @@ final class DownloadManager: ObservableObject {
             if current.audioURLString != nil {
                 await mergeAudio(id: id)
             }
+            try Task.checkCancellation()
+            guard item(id: id)?.state == .downloading else { return }
             await finishDownload(id: id)
         } catch is CancellationError {
             // pause()/cancel() already set the state.
@@ -459,12 +484,43 @@ final class DownloadManager: ObservableObject {
             throw ExtractError.message("下载地址无效，重新解析一次试试")
         }
         let total = current.totalBytes
-        let maxThreads = UserDefaults.standard.object(forKey: "maxThreads") as? Int ?? 128
-        let chunkCount = max(4, min(maxThreads, Int(total / (256 * 1024))))
-        let chunkSize = (total + Int64(chunkCount) - 1) / Int64(chunkCount)
         let partsDir = partsDirectory(id: id)
         try FileManager.default.createDirectory(
             at: partsDir, withIntermediateDirectories: true)
+        // Chunk geometry is frozen in a manifest so resuming after a
+        // thread-count change cannot splice wrong byte ranges.
+        let manifestURL = partsDir.appendingPathComponent("manifest.json")
+        struct Manifest: Codable {
+            var total: Int64
+            var chunkSize: Int64
+            var chunkCount: Int
+            var url: String
+        }
+        let chunkCount: Int
+        let chunkSize: Int64
+        if let data = try? Data(contentsOf: manifestURL),
+           let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
+           manifest.total == total, manifest.url == current.downloadURLString {
+            chunkCount = manifest.chunkCount
+            chunkSize = manifest.chunkSize
+        } else {
+            // Stale parts from another geometry/URL: discard.
+            if let files = try? FileManager.default.contentsOfDirectory(atPath: partsDir.path) {
+                for name in files where name.hasPrefix("part-") {
+                    try? FileManager.default.removeItem(
+                        at: partsDir.appendingPathComponent(name))
+                }
+            }
+            let maxThreads = UserDefaults.standard.object(forKey: "maxThreads") as? Int ?? 128
+            chunkCount = max(4, min(maxThreads, Int(total / (256 * 1024))))
+            chunkSize = (total + Int64(chunkCount) - 1) / Int64(chunkCount)
+            let manifest = Manifest(
+                total: total, chunkSize: chunkSize,
+                chunkCount: chunkCount, url: current.downloadURLString)
+            if let data = try? JSONEncoder().encode(manifest) {
+                try? data.write(to: manifestURL)
+            }
+        }
 
         var headers = current.headers
         if headers["User-Agent"] == nil {
@@ -477,10 +533,24 @@ final class DownloadManager: ObservableObject {
             chunkBytes[index] = fileSize(
                 at: partsDir.appendingPathComponent("part-\(index)"))
         }
+        chunkProgress[id] = chunkBytes
         reportProgress(
             id: id,
             downloaded: chunkBytes.values.reduce(0, +),
             total: total)
+
+        // Probe Range support with a tiny request first, so a server
+        // that ignores Range doesn't get chunkCount full downloads.
+        var probeRequest = URLRequest(url: url, timeoutInterval: 30)
+        for (key, value) in headers {
+            probeRequest.setValue(value, forHTTPHeaderField: key)
+        }
+        probeRequest.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        if let (_, probeResponse) = try? await URLSession.shared.data(for: probeRequest),
+           let http = probeResponse as? HTTPURLResponse,
+           http.statusCode == 200 {
+            return false
+        }
 
         let rangeUnsupported = RangeUnsupportedFlag()
         try await withThrowingTaskGroup(of: Void.self) { group in
@@ -556,7 +626,15 @@ final class DownloadManager: ObservableObject {
         for index in 0..<chunkCount {
             assembled += fileSize(at: partsDir.appendingPathComponent("part-\(index)"))
         }
-        guard assembled >= total else {
+        for index in 0..<chunkCount {
+            let start = Int64(index) * chunkSize
+            let expected = min(total, start + chunkSize) - start
+            let actual = fileSize(at: partsDir.appendingPathComponent("part-\(index)"))
+            guard actual == expected else {
+                throw ExtractError.message("下载不完整，点继续可以接着下")
+            }
+        }
+        guard assembled == total else {
             throw ExtractError.message("下载不完整，点继续可以接着下")
         }
         try? FileManager.default.removeItem(at: fileURL)
@@ -629,9 +707,7 @@ final class DownloadManager: ObservableObject {
                 item.hlsSegmentIndex = doneIndex
                 item.downloadedBytes = snapshot
             }
-            if index % 5 == 0 {
-                save()
-            }
+            save()
         }
 
         let finalBytes = downloaded

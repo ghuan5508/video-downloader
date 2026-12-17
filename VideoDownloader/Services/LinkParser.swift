@@ -53,8 +53,11 @@ enum LinkParser {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return nil }
 
-        // Whole input is already a URL.
-        if let url = URL(string: trimmed),
+        // Whole input is already a URL. (iOS 17+ URL(string:) happily
+        // encodes spaces/Chinese, so guard against share text here.)
+        if !trimmed.contains(where: { $0.isWhitespace }),
+           trimmed.allSatisfy({ $0.isASCII }),
+           let url = URL(string: trimmed),
            let scheme = url.scheme?.lowercased(),
            scheme == "http" || scheme == "https",
            url.host != nil {

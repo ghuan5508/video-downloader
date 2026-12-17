@@ -94,6 +94,61 @@ struct DownloadItem: Identifiable, Codable {
     var isActive: Bool {
         state == .downloading || state == .waiting
     }
+
+    init(title: String, sourceName: String, pageURLString: String,
+         downloadURLString: String, segmentURLStrings: [String] = [],
+         audioURLString: String? = nil, qualityLabel: String,
+         fileExtension: String, isHLS: Bool,
+         headers: [String: String] = [:], totalBytes: Int64 = 0) {
+        self.title = title
+        self.sourceName = sourceName
+        self.pageURLString = pageURLString
+        self.downloadURLString = downloadURLString
+        self.segmentURLStrings = segmentURLStrings
+        self.audioURLString = audioURLString
+        self.qualityLabel = qualityLabel
+        self.fileExtension = fileExtension
+        self.isHLS = isHLS
+        self.headers = headers
+        self.totalBytes = totalBytes
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, sourceName, pageURLString, downloadURLString
+        case segmentURLStrings, audioURLString, qualityLabel, fileExtension
+        case isHLS, headers, totalBytes, downloadedBytes, speedBytesPerSecond
+        case state, localFileName, saveSubfolder, savedToPhotos, errorMessage
+        case hlsSegmentIndex, hlsSegmentCount, createdAt, finishedAt
+    }
+
+    /// Tolerant decoding: missing fields (older app versions) fall back
+    /// to defaults instead of wiping the whole task list.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "未命名"
+        sourceName = try c.decodeIfPresent(String.self, forKey: .sourceName) ?? ""
+        pageURLString = try c.decodeIfPresent(String.self, forKey: .pageURLString) ?? ""
+        downloadURLString = try c.decodeIfPresent(String.self, forKey: .downloadURLString) ?? ""
+        segmentURLStrings = try c.decodeIfPresent([String].self, forKey: .segmentURLStrings) ?? []
+        audioURLString = try c.decodeIfPresent(String.self, forKey: .audioURLString)
+        qualityLabel = try c.decodeIfPresent(String.self, forKey: .qualityLabel) ?? ""
+        fileExtension = try c.decodeIfPresent(String.self, forKey: .fileExtension) ?? "mp4"
+        isHLS = try c.decodeIfPresent(Bool.self, forKey: .isHLS) ?? false
+        headers = try c.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
+        totalBytes = try c.decodeIfPresent(Int64.self, forKey: .totalBytes) ?? 0
+        downloadedBytes = try c.decodeIfPresent(Int64.self, forKey: .downloadedBytes) ?? 0
+        speedBytesPerSecond = 0
+        state = try c.decodeIfPresent(DownloadState.self, forKey: .state) ?? .paused
+        localFileName = try c.decodeIfPresent(String.self, forKey: .localFileName)
+        saveSubfolder = try c.decodeIfPresent(String.self, forKey: .saveSubfolder)
+        savedToPhotos = try c.decodeIfPresent(Bool.self, forKey: .savedToPhotos) ?? false
+        errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
+        hlsSegmentIndex = try c.decodeIfPresent(Int.self, forKey: .hlsSegmentIndex) ?? 0
+        hlsSegmentCount = try c.decodeIfPresent(Int.self, forKey: .hlsSegmentCount) ?? 0
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        finishedAt = try c.decodeIfPresent(Date.self, forKey: .finishedAt)
+    }
 }
 
 /// One entry in the parse history.
@@ -106,4 +161,28 @@ struct HistoryEntry: Identifiable, Codable {
     var date: Date = Date()
     /// "video" or "pan"; nil (old records) counts as video.
     var kind: String? = nil
+
+    init(title: String, sourceName: String, pageURLString: String,
+         coverURLString: String? = nil, kind: String? = nil) {
+        self.title = title
+        self.sourceName = sourceName
+        self.pageURLString = pageURLString
+        self.coverURLString = coverURLString
+        self.kind = kind
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, sourceName, pageURLString, coverURLString, date, kind
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "未命名"
+        sourceName = try c.decodeIfPresent(String.self, forKey: .sourceName) ?? ""
+        pageURLString = try c.decodeIfPresent(String.self, forKey: .pageURLString) ?? ""
+        coverURLString = try c.decodeIfPresent(String.self, forKey: .coverURLString)
+        date = try c.decodeIfPresent(Date.self, forKey: .date) ?? Date()
+        kind = try c.decodeIfPresent(String.self, forKey: .kind)
+    }
 }

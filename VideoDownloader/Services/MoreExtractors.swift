@@ -379,7 +379,10 @@ enum WeiboExtractor {
         var formats: [VideoFormat] = []
         var seen = Set<String>()
         if let urls = component["urls"] as? [String: String] {
-            for (label, rawValue) in urls.sorted(by: { $0.key > $1.key }) {
+            let numericSort: (String) -> Int = { label in
+                Int(label.filter { $0.isNumber }) ?? 0
+            }
+            for (label, rawValue) in urls.sorted(by: { numericSort($0.key) > numericSort($1.key) }) {
                 var raw = rawValue
                 if raw.hasPrefix("//") { raw = "https:" + raw }
                 guard !seen.contains(raw), let u = URL(string: raw) else { continue }

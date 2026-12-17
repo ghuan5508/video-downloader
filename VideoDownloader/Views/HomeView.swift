@@ -258,7 +258,7 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("最近解析")
                 .font(.headline)
-            ForEach(manager.history.prefix(3)) { entry in
+            ForEach(manager.history.filter { $0.kind != "pan" }.prefix(3)) { entry in
                 Button {
                     input = entry.pageURLString
                     parse()
@@ -281,7 +281,7 @@ struct HomeView: View {
                             .foregroundColor(.secondary)
                     }
                 }
-                if entry.id != manager.history.prefix(3).last?.id {
+                if entry.id != manager.history.filter { $0.kind != "pan" }.prefix(3).last?.id {
                     Divider()
                 }
             }
