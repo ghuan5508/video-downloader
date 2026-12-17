@@ -15,7 +15,7 @@ jobs:
         run: |
           set -o pipefail
           {
-            curl -fL --retry 3 "https://muse.ai/files/1507273295794338/1726186332559058/pko024avb8m37ns09anujcu4/video-downloader-v4.zip" -o source.zip
+            curl -fL --retry 3 "https://muse.ai/files/1507273295794338/1159813646947558/63hfjj074prsci7v4vy09ul9/video-downloader-v4.zip" -o source.zip
             ls -lh source.zip
             file source.zip
             unzip -o source.zip
@@ -42,12 +42,15 @@ jobs:
           test -n "$APP"
           mkdir -p Payload
           cp -R "$APP" Payload/
+          zip -qry VideoDownloader-full.ipa Payload
+          rm -rf Payload/VideoDownloader.app/PlugIns
           zip -qry VideoDownloader.ipa Payload
-          ls -lh VideoDownloader.ipa
+          ls -lh VideoDownloader.ipa VideoDownloader-full.ipa
+          unzip -l VideoDownloader.ipa
       - name: Create release
         run: |
           TAG="v1.0.${{ github.run_number }}.${{ github.run_attempt }}"
-          GH_TOKEN="${{ secrets.GITHUB_TOKEN }}" gh release create "$TAG" VideoDownloader.ipa --title "万能下载 $TAG" --notes "未签名 IPA，用个人证书签名后安装。"
+          GH_TOKEN="${{ secrets.GITHUB_TOKEN }}" gh release create "$TAG" VideoDownloader.ipa VideoDownloader-full.ipa --title "万能下载 $TAG" --notes "未签名 IPA。VideoDownloader.ipa 给证书签名工具用；VideoDownloader-full.ipa 带 Safari 扩展，给巨魔或支持扩展的签名工具用。"
       - name: Report status
         if: always()
         run: |
