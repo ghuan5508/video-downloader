@@ -1,4 +1,4 @@
-软件及下面全由ai生成
+软件及下面文字全由ai生成
 
 
 # 万能下载 VideoDownloader
