@@ -4,6 +4,16 @@ struct HistoryView: View {
     @EnvironmentObject private var manager: DownloadManager
     @Binding var selectedTab: Int
     @State private var showClearConfirm = false
+    @State private var videoExpanded = true
+    @State private var panExpanded = true
+
+    private var videoEntries: [HistoryEntry] {
+        manager.history.filter { $0.kind != "pan" }
+    }
+
+    private var panEntries: [HistoryEntry] {
+        manager.history.filter { $0.kind == "pan" }
+    }
 
     var body: some View {
         NavigationStack {
@@ -12,22 +22,34 @@ struct HistoryView: View {
                     emptyState
                 } else {
                     List {
-                        ForEach(manager.history) { entry in
-                            Button {
-                                selectedTab = 0
-                                NotificationCenter.default.post(
-                                    name: .vdParseLink,
-                                    object: entry.pageURLString
-                                )
-                            } label: {
-                                row(entry)
-                            }
-                            .swipeActions(edge: .trailing) {
-                                Button(role: .destructive) {
-                                    manager.removeHistory(entry)
-                                } label: {
-                                    Label("删除", systemImage: "trash")
+                        Section {
+                            DisclosureGroup(isExpanded: $videoExpanded) {
+                                if videoEntries.isEmpty {
+                                    Text("还没有解析过的视频")
+                                        .font(.subheadline)
+                                        .foregroundColor(.secondary)
                                 }
+                                ForEach(videoEntries) { entry in
+                                    entryButton(entry, isPan: false)
+                                }
+                            } label: {
+                                Label("视频（\(videoEntries.count)）", systemImage: "play.rectangle.fill")
+                                    .font(.headline)
+                            }
+                        }
+                        Section {
+                            DisclosureGroup(isExpanded: $panExpanded) {
+                                if panEntries.isEmpty {
+                                    Text("还没有解析过的网盘")
+                                        .font(.subheadline)
+                                        .foregroundColor(.secondary)
+                                }
+                                ForEach(panEntries) { entry in
+                                    entryButton(entry, isPan: true)
+                                }
+                            } label: {
+                                Label("网盘（\(panEntries.count)）", systemImage: "externaldrive.fill.badge.icloud")
+                                    .font(.headline)
                             }
                         }
                     }
@@ -52,6 +74,33 @@ struct HistoryView: View {
         }
     }
 
+    private func entryButton(_ entry: HistoryEntry, isPan: Bool) -> some View {
+        Button {
+            if isPan {
+                selectedTab = 1
+                NotificationCenter.default.post(
+                    name: .vdParsePan,
+                    object: entry.pageURLString
+                )
+            } else {
+                selectedTab = 0
+                NotificationCenter.default.post(
+                    name: .vdParseLink,
+                    object: entry.pageURLString
+                )
+            }
+        } label: {
+            row(entry, isPan: isPan)
+        }
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+                manager.removeHistory(entry)
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+        }
+    }
+
     private var emptyState: some View {
         VStack(spacing: 12) {
             Image(systemName: "clock.arrow.circlepath")
@@ -69,7 +118,7 @@ struct HistoryView: View {
         .background(Color(.systemGroupedBackground))
     }
 
-    private func row(_ entry: HistoryEntry) -> some View {
+    private func row(_ entry: HistoryEntry, isPan: Bool = false) -> some View {
         HStack(spacing: 12) {
             Group {
                 if let cover = entry.coverURLString, let url = URL(string: cover) {
@@ -80,11 +129,11 @@ struct HistoryView: View {
                                 .resizable()
                                 .aspectRatio(contentMode: .fill)
                         default:
-                            placeholder
+                            placeholder(isPan: isPan)
                         }
                     }
                 } else {
-                    placeholder
+                    placeholder(isPan: isPan)
                 }
             }
             .frame(width: 72, height: 44)
@@ -108,14 +157,14 @@ struct HistoryView: View {
         .padding(.vertical, 2)
     }
 
-    private var placeholder: some View {
+    private func placeholder(isPan: Bool) -> some View {
         ZStack {
             LinearGradient(
                 colors: [.indigo, .purple],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            Image(systemName: "play.fill")
+            Image(systemName: isPan ? "externaldrive.fill" : "play.fill")
                 .foregroundColor(.white.opacity(0.9))
         }
     }

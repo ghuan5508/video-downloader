@@ -179,7 +179,7 @@ struct ParseResultView: View {
                     .buttonBorderShape(.capsule)
                 Button("查看下载") {
                     dismiss()
-                    selectedTab = 1
+                    selectedTab = 2
                 }
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)

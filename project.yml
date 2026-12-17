@@ -11,6 +11,9 @@ targets:
     deploymentTarget: "16.0"
     sources:
       - path: VideoDownloader
+    dependencies:
+      - target: SafariExtension
+        embed: true
     info:
       path: VideoDownloader/Info.plist
       properties:
@@ -19,6 +22,10 @@ targets:
         NSPhotoLibraryAddUsageDescription: 下载完成的视频会保存到你的相册
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        CFBundleURLTypes:
+          - CFBundleURLName: com.ghuan5508.videodownloader
+            CFBundleURLSchemes:
+              - videodownloader
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
           UISceneConfigurations: {}
@@ -34,6 +41,30 @@ targets:
         SWIFT_STRICT_CONCURRENCY: minimal
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+  SafariExtension:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: SafariExtension
+    info:
+      path: SafariExtension/Info.plist
+      properties:
+        CFBundleDisplayName: 万能下载
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.Safari.web-extension
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SafariWebExtensionHandler
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ghuan5508.videodownloader.safari
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        SWIFT_STRICT_CONCURRENCY: minimal
+        TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
         CODE_SIGN_IDENTITY: ""

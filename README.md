@@ -1,5 +1,3 @@
-软件及下面文字全由ai完成
-
 # 万能下载 VideoDownloader
 
 iOS 视频下载工具：粘贴视频链接，自动解析标题、封面和清晰度，选一个就下载，完成后保存到相册或文件。
@@ -29,6 +27,18 @@ iOS 视频下载工具：粘贴视频链接，自动解析标题、封面和清�
 
 GitHub Actions 自动编译未签名 IPA，发布在 Releases 里。下载 IPA 后，用自己的个人证书签名工具（如 ESign、牛蛙助手、Sideloadly 等）签名安装。
 
+## 构建
+
+推送到 main 分支自动触发 GitHub Actions（macOS）编译：XcodeGen 生成工程 → xcodebuild 未签名构建 → 打包 IPA → 发布 Release。构建结果写在 BUILD_STATUS.md。
+
+本地构建需要 Mac + Xcode + XcodeGen：
+
+```bash
+brew install xcodegen
+swift scripts/make_icon.swift
+xcodegen generate
+open VideoDownloader.xcodeproj
+```
 
 ## 说明
 

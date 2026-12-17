@@ -1,11 +1,16 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @EnvironmentObject private var manager: DownloadManager
     @AppStorage("saveToPhotos") private var saveToPhotos = true
+    @AppStorage("baiduCookie") private var baiduCookie = ""
+    @AppStorage("quarkCookie") private var quarkCookie = ""
+    @AppStorage("aliCookie") private var aliCookie = ""
     @State private var downloadsSize: Int64 = 0
     @State private var showClearDownloads = false
     @State private var showClearHistory = false
+    @State private var showExtensionGuide = false
 
     var body: some View {
         NavigationStack {
@@ -16,6 +21,18 @@ struct SettingsView: View {
                     Text("下载")
                 } footer: {
                     Text("关掉后文件只保留在 App 里，可在下载列表点分享导出。ts 等相册不支持的格式也会保留在 App 里。")
+                }
+
+                Section {
+                    Button {
+                        showExtensionGuide = true
+                    } label: {
+                        Label("安装 Safari 浏览器扩展", systemImage: "puzzlepiece.extension.fill")
+                    }
+                } header: {
+                    Text("浏览器扩展")
+                } footer: {
+                    Text("装好后在 Safari 打开视频或网盘页面，点地址栏的扩展图标，就能把链接发回万能下载解析。")
                 }
 
                 Section("存储") {
@@ -33,6 +50,16 @@ struct SettingsView: View {
                     }
                 }
 
+                Section {
+                    cookieField("百度网盘 Cookie", text: $baiduCookie)
+                    cookieField("夸克网盘 Cookie", text: $quarkCookie)
+                    cookieField("阿里云盘 Cookie", text: $aliCookie)
+                } header: {
+                    Text("网盘账号（可选）")
+                } footer: {
+                    Text("填自己账号的 Cookie 后，网盘下载按你的账号权限跑：百度 SVIP 满速，非会员依然限速。Cookie 只存在这台手机的 App 里，不会上传。获取方法：电脑浏览器登录网盘网页版，按 F12 打开开发者工具，在网络请求里复制 Cookie 整段粘贴过来。不填也能用，只是按游客权限下载。")
+                }
+
                 Section("支持范围") {
                     supportRow("B站", detail: "清晰度可选，未登录最高约 1080P", ok: true)
                     supportRow("抖音", detail: "分享链接，无水印 1080P / 720P", ok: true)
@@ -42,6 +69,9 @@ struct SettingsView: View {
                     supportRow("X", detail: "公开帖子视频，清晰度可选", ok: true)
                     supportRow("TikTok", detail: "需要能打开 TikTok 的网络", ok: true)
                     supportRow("YouTube", detail: "需要代理，最高 1080P，自动合并声音", ok: true)
+                    supportRow("百度网盘", detail: "分享链接解析，非会员限速是百度卡的", ok: true)
+                    supportRow("夸克网盘", detail: "分享链接解析下载", ok: true)
+                    supportRow("阿里云盘", detail: "分享链接解析下载", ok: true)
                     supportRow("视频直链", detail: "mp4 / mov / m3u8 等", ok: true)
                     supportRow("任意网站", detail: "内置浏览器嗅探，加密流除外", ok: true)
                 }
@@ -60,6 +90,9 @@ struct SettingsView: View {
             }
             .navigationTitle("设置")
             .onAppear { refreshSize() }
+            .sheet(isPresented: $showExtensionGuide) {
+                extensionGuide
+            }
             .confirmationDialog("清除已完成任务与文件？",
                                 isPresented: $showClearDownloads,
                                 titleVisibility: .visible) {
@@ -80,6 +113,67 @@ struct SettingsView: View {
                 Button("取消", role: .cancel) {}
             }
         }
+    }
+
+    private var extensionGuide: some View {
+        NavigationStack {
+            List {
+                Section("开启步骤") {
+                    guideRow(step: "1", text: "点下面「去系统设置」，打开 iPhone 的设置")
+                    guideRow(step: "2", text: "往下找到「Safari 浏览器」→「扩展」")
+                    guideRow(step: "3", text: "点「万能下载」，把开关打开")
+                    guideRow(step: "4", text: "允许它在所有网站上运行（选「始终允许」）")
+                }
+                Section("使用方法") {
+                    guideRow(step: "1", text: "在 Safari 打开视频或网盘分享页面")
+                    guideRow(step: "2", text: "点地址栏左边的拼图图标，选「万能下载」")
+                    guideRow(step: "3", text: "点「获取链接并下载」，自动跳回本 App 解析")
+                }
+                Section {
+                    Button("去系统设置") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                } footer: {
+                    Text("iOS 不允许 App 直接替你装扩展，必须在系统设置里手动打开一次，之后一直能用。如果设置里找不到「万能下载」，说明签名时扩展被去掉了，用巨魔安装的版本不会有这个问题。")
+                }
+            }
+            .navigationTitle("Safari 扩展")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { showExtensionGuide = false }
+                }
+            }
+        }
+    }
+
+    private func guideRow(step: String, text: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text(step)
+                .font(.subheadline.weight(.bold))
+                .foregroundColor(.white)
+                .frame(width: 24, height: 24)
+                .background(Color.purple)
+                .clipShape(Circle())
+            Text(text)
+                .font(.subheadline)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func cookieField(_ title: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.subheadline)
+            TextField("未填写", text: text, axis: .vertical)
+                .lineLimit(1...3)
+                .font(.caption.monospaced())
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled(true)
+        }
+        .padding(.vertical, 2)
     }
 
     private func supportRow(_ name: String, detail: String, ok: Bool) -> some View {

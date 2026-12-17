@@ -10,6 +10,7 @@ final class DownloadManager: ObservableObject {
     @Published private(set) var history: [HistoryEntry] = []
 
     private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var chunkProgress: [UUID: [Int: Int64]] = [:]
     private var lastProgressReport: [UUID: Date] = [:]
     private var lastProgressBytes: [UUID: Int64] = [:]
     private let itemsFile: URL
@@ -84,7 +85,9 @@ final class DownloadManager: ObservableObject {
         )
         item.localFileName = uniqueFileName(title: info.title, ext: format.fileExtension)
         items.insert(item, at: 0)
-        recordHistory(info: info)
+        if !PanPlatform.isPanLink(info.pageURL) {
+            recordHistory(info: info)
+        }
         save()
         start(id: item.id)
         return nil
@@ -110,8 +113,24 @@ final class DownloadManager: ObservableObject {
             title: info.title,
             sourceName: info.sourceName,
             pageURLString: info.pageURL.absoluteString,
-            coverURLString: info.coverURL?.absoluteString
+            coverURLString: info.coverURL?.absoluteString,
+            kind: "video"
         )
+        insertHistory(entry)
+    }
+
+    func recordPanHistory(title: String, sourceName: String, pageURL: URL) {
+        let entry = HistoryEntry(
+            title: title,
+            sourceName: sourceName,
+            pageURLString: pageURL.absoluteString,
+            coverURLString: nil,
+            kind: "pan"
+        )
+        insertHistory(entry)
+    }
+
+    private func insertHistory(_ entry: HistoryEntry) {
         history.removeAll { $0.pageURLString == entry.pageURLString }
         history.insert(entry, at: 0)
         if history.count > 100 {
@@ -181,6 +200,7 @@ final class DownloadManager: ObservableObject {
             try? FileManager.default.removeItem(
                 at: Helpers.downloadsDirectory.appendingPathComponent(name))
         }
+        try? FileManager.default.removeItem(at: partsDirectory(id: id))
         items.removeAll { $0.id == id }
         save()
     }
@@ -296,6 +316,20 @@ final class DownloadManager: ObservableObject {
             : current.segmentURLStrings
         let singleFile = urlStrings.count == 1
 
+        // Large single files download in parallel chunks (aria2-style)
+        // so the connection can saturate the network when the server
+        // allows it. Falls back to single-stream if Range is refused.
+        if singleFile && current.totalBytes > 20 * 1024 * 1024 {
+            let partsDir = partsDirectory(id: id)
+            let hasParts = FileManager.default.fileExists(atPath: partsDir.path)
+            if hasParts || fileSize(at: fileURL) == 0 {
+                if try await downloadFileChunked(
+                    id: id, current: current, fileURL: fileURL) {
+                    return
+                }
+            }
+        }
+
         var existingBytes = fileSize(at: fileURL)
         if !singleFile && existingBytes > 0 {
             try? FileManager.default.removeItem(at: fileURL)
@@ -374,6 +408,117 @@ final class DownloadManager: ObservableObject {
             item.speedBytesPerSecond = 0
         }
         save()
+    }
+
+    private func partsDirectory(id: UUID) -> URL {
+        Helpers.downloadsDirectory
+            .appendingPathComponent(".parts-\(id.uuidString)", isDirectory: true)
+    }
+
+    /// Parallel chunked download. Returns false when the server does
+    /// not honor Range requests, so the caller can fall back.
+    private func downloadFileChunked(id: UUID, current: DownloadItem,
+                                     fileURL: URL) async throws -> Bool {
+        guard let url = URL(string: current.downloadURLString) else {
+            throw ExtractError.message("下载地址无效，重新解析一次试试")
+        }
+        let total = current.totalBytes
+        let chunkCount = max(4, min(16, Int(total / (8 * 1024 * 1024))))
+        let chunkSize = (total + Int64(chunkCount) - 1) / Int64(chunkCount)
+        let partsDir = partsDirectory(id: id)
+        try FileManager.default.createDirectory(
+            at: partsDir, withIntermediateDirectories: true)
+
+        var headers = current.headers
+        if headers["User-Agent"] == nil {
+            headers["User-Agent"] = HTTP.desktopUA
+        }
+
+        // Per-chunk downloaded bytes, for progress reporting.
+        var chunkBytes: [Int: Int64] = [:]
+        for index in 0..<chunkCount {
+            chunkBytes[index] = fileSize(
+                at: partsDir.appendingPathComponent("part-\(index)"))
+        }
+        reportProgress(
+            id: id,
+            downloaded: chunkBytes.values.reduce(0, +),
+            total: total)
+
+        let rangeUnsupported = RangeUnsupportedFlag()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for index in 0..<chunkCount {
+                let start = Int64(index) * chunkSize
+                let end = min(total, start + chunkSize)
+                let length = end - start
+                let partURL = partsDir.appendingPathComponent("part-\(index)")
+                let existing = fileSize(at: partURL)
+                if existing >= length { continue }
+                group.addTask { [weak self] in
+                    var request = URLRequest(url: url, timeoutInterval: 60)
+                    for (key, value) in headers {
+                        request.setValue(value, forHTTPHeaderField: key)
+                    }
+                    request.setValue(
+                        "bytes=\(start + existing)-\(end - 1)",
+                        forHTTPHeaderField: "Range")
+                    let downloader = FileDownloader()
+                    let result = try await downloader.download(request: request) { written, _ in
+                        Task { @MainActor in
+                            guard let self else { return }
+                            self.chunkProgress[id, default: [:]][index] = existing + written
+                            let sum = self.chunkProgress[id]?.values.reduce(0, +) ?? 0
+                            self.reportProgress(id: id, downloaded: sum, total: total)
+                        }
+                    }
+                    if result.statusCode == 200 {
+                        // Server ignored Range: chunked mode cannot work.
+                        try? FileManager.default.removeItem(at: result.tempURL)
+                        await rangeUnsupported.set()
+                        return
+                    }
+                    guard result.statusCode == 206 || result.statusCode == 416 else {
+                        try? FileManager.default.removeItem(at: result.tempURL)
+                        throw ExtractError.message(
+                            "服务器返回 \(result.statusCode)，链接可能过期了，重新解析一次试试")
+                    }
+                    if result.statusCode == 206 {
+                        try self?.appendFile(from: result.tempURL, to: partURL)
+                    }
+                    try? FileManager.default.removeItem(at: result.tempURL)
+                }
+            }
+            try await group.waitForAll()
+        }
+        chunkProgress[id] = nil
+
+        if await rangeUnsupported.isSet {
+            try? FileManager.default.removeItem(at: partsDir)
+            return false
+        }
+        try Task.checkCancellation()
+
+        // Verify and concatenate parts in order.
+        var assembled: Int64 = 0
+        for index in 0..<chunkCount {
+            assembled += fileSize(at: partsDir.appendingPathComponent("part-\(index)"))
+        }
+        guard assembled >= total else {
+            throw ExtractError.message("下载不完整，点继续可以接着下")
+        }
+        try? FileManager.default.removeItem(at: fileURL)
+        for index in 0..<chunkCount {
+            try appendFile(
+                from: partsDir.appendingPathComponent("part-\(index)"),
+                to: fileURL)
+        }
+        try? FileManager.default.removeItem(at: partsDir)
+        update(id: id) { item in
+            item.downloadedBytes = total
+            item.speedBytesPerSecond = 0
+        }
+        save()
+        return true
     }
 
     /// HLS (m3u8): download segments in order and concatenate into a .ts.
@@ -604,7 +749,7 @@ final class DownloadManager: ObservableObject {
         return size.int64Value
     }
 
-    private func appendFile(from source: URL, to destination: URL) throws {
+    nonisolated private func appendFile(from source: URL, to destination: URL) throws {
         if !FileManager.default.fileExists(atPath: destination.path) {
             try FileManager.default.copyItem(at: source, to: destination)
             return
@@ -690,4 +835,10 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate {
         }
         session.finishTasksAndInvalidate()
     }
+}
+
+/// Thread-safe flag for chunked downloads.
+actor RangeUnsupportedFlag {
+    private(set) var isSet = false
+    func set() { isSet = true }
 }

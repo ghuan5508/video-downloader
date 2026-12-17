@@ -102,4 +102,6 @@ struct HistoryEntry: Identifiable, Codable {
     var pageURLString: String
     var coverURLString: String? = nil
     var date: Date = Date()
+    /// "video" or "pan"; nil (old records) counts as video.
+    var kind: String? = nil
 }
