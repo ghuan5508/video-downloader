@@ -8,7 +8,7 @@ permissions:
   contents: write
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: Fetch source and commit it
@@ -31,12 +31,13 @@ jobs:
       - name: Generate icon and project
         run: |
           swift scripts/make_icon.swift
-          brew install xcodegen
-          xcodegen generate
+          curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o /tmp/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+          /tmp/xcodegen/xcodegen/bin/xcodegen generate
       - name: Build unsigned app
         run: |
           set -o pipefail
-          xcodebuild -project VideoDownloader.xcodeproj -scheme VideoDownloader -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee build.log
+          xcodebuild -project VideoDownloader.xcodeproj -scheme VideoDownloader -configuration Release -sdk iphoneos -derivedDataPath build -quiet CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" COMPILER_INDEX_STORE_ENABLE=NO ONLY_ACTIVE_ARCH=YES 2>&1 | tee build.log
       - name: Package IPA
         run: |
           APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
