@@ -87,6 +87,27 @@ private struct PanLoginWebView: UIViewRepresentable {
                 webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
                     self.check(cookies: cookies)
                 }
+                // Xunlei/Ali keep tokens in localStorage, not cookies.
+                let js = """
+                (function(){var out={};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(k&&(k.indexOf('captcha')>=0||k.indexOf('token')>=0||k.indexOf('Token')>=0)){out[k]=localStorage.getItem(k);}}return JSON.stringify(out);})()
+                """
+                webView.evaluateJavaScript(js) { result, _ in
+                    guard let text = result as? String,
+                          let data = text.data(using: .utf8),
+                          let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String]
+                    else { return }
+                    for (key, value) in dict {
+                        if key.contains("captcha") {
+                            UserDefaults.standard.set(value, forKey: "xunleiCaptchaToken")
+                        }
+                        if key.contains("access_token") || key.contains("accessToken") {
+                            UserDefaults.standard.set(value, forKey: "xunleiAccessToken")
+                        }
+                        if key.contains("refresh_token") || key.contains("refreshToken") {
+                            UserDefaults.standard.set(value, forKey: "aliRefreshToken")
+                        }
+                    }
+                }
             }
         }
 

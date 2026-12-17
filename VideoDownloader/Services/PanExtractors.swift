@@ -130,7 +130,7 @@ enum PanExtractor {
         case .yidong, .guangya:
             throw ExtractError.message("移动云盘/光鸭云盘分享接口需要登录态签名，暂时没适配。可以先把文件转存到夸克/123再分享出来下")
         case .xunlei:
-            throw ExtractError.message("迅雷云盘分享必须登录账号才能解析，暂时不支持。可以先把文件转存到夸克/阿里再分享出来下")
+            return try await XunleiPan.parse(url: url, passcode: passcode)
         case .unknown:
             throw ExtractError.message("没认出这个网盘链接。目前支持百度、夸克、阿里、123、蓝奏、UC、天翼、城通网盘的分享链接")
         }
@@ -150,6 +150,8 @@ enum PanExtractor {
             return try await UCPan.list(share: share, parentID: folder.id)
         case .tianyi:
             return try await TianyiPan.list(share: share, parentID: folder.id)
+        case .xunlei:
+            return try await XunleiPan.list(share: share, parentID: folder.id)
         default:
             return []
         }
@@ -174,6 +176,8 @@ enum PanExtractor {
             return try await TianyiPan.download(share: share, file: file)
         case .ctfile:
             return try await CtfilePan.download(share: share, file: file)
+        case .xunlei:
+            return try await XunleiPan.download(share: share, file: file)
         default:
             throw ExtractError.message("不支持这个网盘")
         }
@@ -995,6 +999,105 @@ enum CtfilePan {
               let url = URL(string: raw) else {
             let message = HTTP.jsonObject(data)?["message"] as? String
             throw ExtractError.message("城通网盘没给下载地址：\(message ?? "提取码不对或链接已失效")")
+        }
+        return (url, headers)
+    }
+}
+
+/// 迅雷云盘 share API. Needs the captcha/access tokens captured during
+/// in-app web login (stored in UserDefaults by PanLoginView).
+enum XunleiPan {
+    static var headers: [String: String] {
+        var result = [
+            "Referer": "https://pan.xunlei.com/",
+            "User-Agent": HTTP.desktopUA,
+            "x-client-id": "Xqp0kJBXWhwaTpB6",
+            "x-device-id": "0123456789abcdef0123456789abcdef",
+        ]
+        if let captcha = UserDefaults.standard.string(forKey: "xunleiCaptchaToken"),
+           !captcha.isEmpty {
+            // Stored value may be JSON like {"token":"..."} or a raw token.
+            if let data = captcha.data(using: .utf8),
+               let json = HTTP.jsonObject(data),
+               let token = json["token"] as? String {
+                result["x-captcha-token"] = token
+            } else {
+                result["x-captcha-token"] = captcha
+            }
+        }
+        if let access = UserDefaults.standard.string(forKey: "xunleiAccessToken"),
+           !access.isEmpty {
+            result["Authorization"] = "Bearer \(access)"
+        }
+        if let cookie = UserDefaults.standard.string(forKey: "xunleiCookie"),
+           !cookie.isEmpty {
+            result["Cookie"] = cookie
+        }
+        return result
+    }
+
+    static func shareID(from url: URL) -> String? {
+        let parts = url.path.split(separator: "/").map(String.init)
+        if let index = parts.firstIndex(of: "s"), index + 1 < parts.count {
+            return parts[index + 1]
+        }
+        return parts.last
+    }
+
+    static func parse(url: URL, passcode: String) async throws -> PanShare {
+        guard UserDefaults.standard.string(forKey: "xunleiCaptchaToken") != nil else {
+            throw ExtractError.message("迅雷要先登录：去设置 → 网盘账号登录 → 迅雷云盘 → 网页登录，登录后再回来解析")
+        }
+        guard let id = shareID(from: url) else {
+            throw ExtractError.message("迅雷链接不对")
+        }
+        var share = PanShare(
+            sourceName: "迅雷云盘", title: "迅雷分享", pageURL: url,
+            files: [], session: ["share_id": id, "pwd": passcode])
+        let files = try await list(share: share, parentID: "")
+        share = PanShare(
+            sourceName: share.sourceName,
+            title: files.first?.name ?? "迅雷分享",
+            pageURL: url, files: files, session: share.session)
+        return share
+    }
+
+    static func list(share: PanShare, parentID: String) async throws -> [PanFile] {
+        let id = share.session["share_id"] ?? ""
+        let pwd = share.session["pwd"] ?? ""
+        var apiText = "https://api-pan.xunlei.com/drive/v1/share?share_id=\(id)&pass_code=\(pwd)&limit=100&pass_code_token=&page_token=&thumbnail_size=SIZE_SMALL"
+        if !parentID.isEmpty {
+            apiText += "&parent_id=\(parentID)"
+        }
+        let (data, _) = try await HTTP.data(for: URL(string: apiText)!, headers: headers)
+        guard let json = HTTP.jsonObject(data),
+              let files = json["files"] as? [[String: Any]] else {
+            let message = HTTP.jsonObject(data)?["error_description"] as? String
+                ?? HTTP.jsonObject(data)?["error"] as? String
+            throw ExtractError.message("迅雷解析失败：\(message ?? "登录可能过期，去设置重新网页登录")")
+        }
+        return files.map { item in
+            PanFile(
+                id: (item["id"] as? String) ?? "",
+                name: (item["name"] as? String) ?? "未命名",
+                sizeBytes: Int64((item["size"] as? String) ?? "0") ?? 0,
+                isFolder: ((item["kind"] as? String) ?? "").contains("folder"),
+                parentID: parentID
+            )
+        }
+    }
+
+    static func download(share: PanShare, file: PanFile) async throws -> (URL, [String: String]) {
+        let id = share.session["share_id"] ?? ""
+        let pwd = share.session["pwd"] ?? ""
+        let apiText = "https://api-pan.xunlei.com/drive/v1/share/detail?share_id=\(id)&pass_code=\(pwd)&file_id=\(file.id)"
+        let (data, _) = try await HTTP.data(for: URL(string: apiText)!, headers: headers)
+        guard let json = HTTP.jsonObject(data),
+              let raw = (json["web_content_link"] as? String)
+                ?? ((json["medias"] as? [[String: Any]])?.first?["link"] as? [String: Any])?["url"] as? String,
+              let url = URL(string: raw) else {
+            let message = HTTP.jsonObject(data)?["error_description"] as? String
+            throw ExtractError.message("迅雷没给下载地址：\(message ?? "登录可能过期，去设置重新网页登录")")
         }
         return (url, headers)
     }

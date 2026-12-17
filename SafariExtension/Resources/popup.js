@@ -11,7 +11,11 @@ const PAN_HOSTS = [
     ["123592.com", "123云盘"],
     ["lanzou", "蓝奏云"],
     ["drive.uc.cn", "UC网盘"],
-    ["pan.xunlei.com", "迅雷云盘"]
+    ["pan.xunlei.com", "迅雷云盘"],
+    ["cloud.189.cn", "天翼云盘"],
+    ["ctfile.com", "城通网盘"],
+    ["yun.139.com", "移动云盘"],
+    ["guangyapan.com", "光鸭云盘"]
 ];
 
 const VIDEO_HOSTS = [

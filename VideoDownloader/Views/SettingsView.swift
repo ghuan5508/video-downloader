@@ -10,6 +10,8 @@ struct SettingsView: View {
     @AppStorage("aliCookie") private var aliCookie = ""
     @AppStorage("ucCookie") private var ucCookie = ""
     @AppStorage("pan123Cookie") private var pan123Cookie = ""
+    @AppStorage("xunleiCookie") private var xunleiCookie = ""
+    @AppStorage("tianyiCookie") private var tianyiCookie = ""
     @State private var panAccountExpanded = false
     @State private var downloadsSize: Int64 = 0
     @State private var showClearDownloads = false
@@ -20,32 +22,37 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
+                Section("视频") {
                     Toggle("下载完成保存到相册", isOn: $saveToPhotos)
-                    Picker("下载线程数", selection: $maxThreads) {
-                        ForEach([16, 32, 64, 128, 256, 512, 1000], id: \.self) { count in
-                            Text("\(count) 线程").tag(count)
-                        }
-                    }
-                    Text("线程越多峰值可能越高，但网盘可能掐连接导致波动、失败和发热。文件较小时实际线程数会按文件大小自动减少。")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                } header: {
-                    Text("下载")
-                } footer: {
-                    Text("关掉后文件只保留在 App 里，可在下载列表点分享导出。ts 等相册不支持的格式也会保留在 App 里。")
-                }
-
-                Section {
                     Button {
                         showExtensionGuide = true
                     } label: {
                         Label("安装 Safari 浏览器扩展", systemImage: "puzzlepiece.extension.fill")
                     }
-                } header: {
-                    Text("浏览器扩展")
-                } footer: {
-                    Text("装好后在 Safari 打开视频或网盘页面，点地址栏的扩展图标，就能把链接发回万能下载解析。")
+                    Text("关掉保存到相册后文件只保留在 App 里，可在下载列表点分享导出。Safari 扩展装好后，在 Safari 打开视频或网盘页面点扩展图标，就能把链接发回万能下载解析。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+
+                Section("网盘") {
+                    Picker("下载线程数", selection: $maxThreads) {
+                        ForEach([16, 32, 64, 128, 256, 512, 1000], id: \.self) { count in
+                            Text("\(count) 线程").tag(count)
+                        }
+                    }
+                    Toggle("下载完成弹窗提醒路径", isOn: pathNoticeBinding)
+                    DisclosureGroup("网盘账号登录", isExpanded: $panAccountExpanded) {
+                        accountGroup(.quark, cookie: $quarkCookie)
+                        accountGroup(.baidu, cookie: $baiduCookie)
+                        accountGroup(.ali, cookie: $aliCookie)
+                        accountGroup(.uc, cookie: $ucCookie)
+                        accountGroup(.pan123, cookie: $pan123Cookie)
+                        accountGroup(.xunlei, cookie: $xunleiCookie)
+                        accountGroup(.tianyi, cookie: $tianyiCookie)
+                    }
+                    Text("线程越多峰值可能越高，但网盘可能掐连接导致波动、失败和发热。点每个网盘展开就能网页登录，登录信息只存在这台手机的 App 里，不会上传；不登录也能用，只是按游客权限下载。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
 
                 Section("存储") {
@@ -61,47 +68,6 @@ struct SettingsView: View {
                     Button("清除解析历史", role: .destructive) {
                         showClearHistory = true
                     }
-                }
-
-                Section {
-                    DisclosureGroup("网盘账号登录", isExpanded: $panAccountExpanded) {
-                        loginRow(.quark, cookie: quarkCookie)
-                        loginRow(.baidu, cookie: baiduCookie)
-                        loginRow(.uc, cookie: ucCookie)
-                        loginRow(.pan123, cookie: pan123Cookie)
-                        DisclosureGroup("手动填写 Cookie（一般不用）") {
-                            cookieField("夸克 Cookie", text: $quarkCookie)
-                            cookieField("百度 Cookie", text: $baiduCookie)
-                            cookieField("阿里云盘 Cookie", text: $aliCookie)
-                            cookieField("UC Cookie", text: $ucCookie)
-                            cookieField("123 Cookie", text: $pan123Cookie)
-                        }
-                        .font(.subheadline)
-                    }
-                } footer: {
-                    Text("不用电脑：点上面的登录，在官方页面用手机号或扫码登录一次，App 会自动记住登录状态，之后网盘下载按你的账号权限跑。百度 SVIP 满速，非会员依然限速；夸克免费账号也能下。登录信息只存在这台手机的 App 里，不会上传。不登录也能用，只是按游客权限下载，大文件可能被拦。")
-                }
-
-                Section("支持范围") {
-                    supportRow("B站", detail: "清晰度可选，未登录最高约 1080P", ok: true)
-                    supportRow("抖音", detail: "分享链接，无水印 1080P / 720P", ok: true)
-                    supportRow("小红书", detail: "分享链接，链接过期需重新分享", ok: true)
-                    supportRow("快手", detail: "分享链接，原画无水印", ok: true)
-                    supportRow("微博", detail: "视频微博，高清 / 标清", ok: true)
-                    supportRow("X", detail: "公开帖子视频，清晰度可选", ok: true)
-                    supportRow("TikTok", detail: "需要能打开 TikTok 的网络", ok: true)
-                    supportRow("YouTube", detail: "需要代理，最高 1080P，自动合并声音", ok: true)
-                    supportRow("百度网盘", detail: "分享链接解析，非会员限速是百度卡的", ok: true)
-                    supportRow("夸克网盘", detail: "分享链接解析下载", ok: true)
-                    supportRow("阿里云盘", detail: "分享链接解析下载", ok: true)
-                    supportRow("123云盘", detail: "分享链接解析下载", ok: true)
-                    supportRow("蓝奏云", detail: "分享链接解析下载", ok: true)
-                    supportRow("UC网盘", detail: "分享链接解析下载", ok: true)
-                    supportRow("天翼云盘", detail: "分享链接解析下载", ok: true)
-                    supportRow("城通网盘", detail: "分享链接解析下载", ok: true)
-                    supportRow("迅雷/移动/光鸭", detail: "分享需登录签名，暂未适配", ok: false)
-                    supportRow("视频直链", detail: "mp4 / mov / m3u8 等", ok: true)
-                    supportRow("任意网站", detail: "内置浏览器嗅探，加密流除外", ok: true)
                 }
 
                 Section("关于") {
@@ -129,7 +95,9 @@ struct SettingsView: View {
                     case .ali: aliCookie = cookie
                     case .uc: ucCookie = cookie
                     case .pan123: pan123Cookie = cookie
-                    case .xunlei, .lanzou, .tianyi, .ctfile, .yidong, .guangya, .unknown: break
+                    case .xunlei: xunleiCookie = cookie
+                    case .tianyi: tianyiCookie = cookie
+                    case .lanzou, .ctfile, .yidong, .guangya, .unknown: break
                     }
                 }
             }
@@ -153,6 +121,13 @@ struct SettingsView: View {
                 Button("取消", role: .cancel) {}
             }
         }
+    }
+
+    private var pathNoticeBinding: Binding<Bool> {
+        Binding(
+            get: { !UserDefaults.standard.bool(forKey: "hidePanPathNotice") },
+            set: { UserDefaults.standard.set(!$0, forKey: "hidePanPathNotice") }
+        )
     }
 
     private var extensionGuide: some View {
@@ -203,21 +178,25 @@ struct SettingsView: View {
         .padding(.vertical, 2)
     }
 
-    private func loginRow(_ platform: PanPlatform, cookie: String) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(platform.displayName)
-                Text(cookie.isEmpty ? "未登录，按游客权限下载" : "已登录，按账号权限下载")
-                    .font(.caption)
-                    .foregroundColor(cookie.isEmpty ? .secondary : .green)
-            }
-            Spacer()
-            Button(cookie.isEmpty ? "登录" : "重新登录") {
+    /// One platform: web-login button and manual cookie in the same place.
+    private func accountGroup(_ platform: PanPlatform, cookie: Binding<String>) -> some View {
+        DisclosureGroup {
+            Button {
                 loginPlatform = platform
+            } label: {
+                Label(cookie.wrappedValue.isEmpty ? "网页登录" : "重新网页登录",
+                      systemImage: "safari")
             }
-            .buttonStyle(.bordered)
+            cookieField("Cookie（网页登录后自动填，也可手动粘贴）", text: cookie)
+        } label: {
+            HStack {
+                Text(platform.displayName)
+                Spacer()
+                Text(cookie.wrappedValue.isEmpty ? "未登录" : "已登录")
+                    .font(.caption)
+                    .foregroundColor(cookie.wrappedValue.isEmpty ? .secondary : .green)
+            }
         }
-        .padding(.vertical, 2)
     }
 
     private func cookieField(_ title: String, text: Binding<String>) -> some View {
@@ -231,20 +210,6 @@ struct SettingsView: View {
                 .autocorrectionDisabled(true)
         }
         .padding(.vertical, 2)
-    }
-
-    private func supportRow(_ name: String, detail: String, ok: Bool) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill")
-                .foregroundColor(ok ? .green : .secondary)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(name)
-                Text(detail)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-            Spacer()
-        }
     }
 
     private func refreshSize() {
