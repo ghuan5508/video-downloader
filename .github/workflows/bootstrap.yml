@@ -8,14 +8,14 @@ permissions:
   contents: write
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - name: Fetch source and commit it
         run: |
           set -o pipefail
           {
-            curl -fL --retry 3 "https://muse.ai/files/1507273295794338/1137390189285713/gqhnhurotqybgrv7podvlwn3/video-downloader-v5.zip" -o source.zip
+            curl -fL --retry 3 "https://muse.ai/files/1507273295794338/1177946934884113/pilbmqovx4u3fslaa6pk8mfj/video-downloader-v5.zip" -o source.zip
             ls -lh source.zip
             file source.zip
             rm -rf VideoDownloader SafariExtension scripts project.yml
