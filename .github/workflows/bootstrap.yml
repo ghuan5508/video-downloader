@@ -83,7 +83,7 @@ jobs:
       - name: Fetch Go windows source
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://muse.ai/files/1507273295794338/4708609646035218/qv1a0hvvrkdy1zn3gwul9bju/video-downloader-go.zip" -OutFile windows.zip
+          Invoke-WebRequest -Uri "https://muse.ai/files/1507273295794338/1706181904394575/0tskqul5ir04ke24ba4tg9mc/video-downloader-go.zip" -OutFile windows.zip
           if (Test-Path video-downloader-go) { Remove-Item -Recurse -Force video-downloader-go }
           Expand-Archive -Path windows.zip -DestinationPath . -Force
           Get-ChildItem video-downloader-go
