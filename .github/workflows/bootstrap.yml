@@ -80,19 +80,23 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch windows source
+      - name: Fetch Go windows source
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://muse.ai/files/1507273295794338/1165125536235489/7qzfoleg7qd4x4uh455shylz/video-downloader-windows.zip" -OutFile windows.zip
-          if (Test-Path video-downloader-windows) { Remove-Item -Recurse -Force video-downloader-windows }
+          Invoke-WebRequest -Uri "https://muse.ai/files/1507273295794338/1196144849820167/mgpgao3haqnwfrp8mskwaaiu/video-downloader-go.zip" -OutFile windows.zip
+          if (Test-Path video-downloader-go) { Remove-Item -Recurse -Force video-downloader-go }
           Expand-Archive -Path windows.zip -DestinationPath . -Force
-          Get-ChildItem video-downloader-windows
-      - name: Build uninstaller and installer
+          Get-ChildItem video-downloader-go
+      - name: Build app uninstaller installer
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          Set-Location video-downloader-windows/uninstaller
+          $env:GOTOOLCHAIN = "local"
+          Set-Location video-downloader-go
+          go build -ldflags "-H windowsgui -s -w" -o installer/assets/app.exe ./app
+          Set-Location uninstaller
           go build -ldflags "-H windowsgui -s -w" -o ../installer/assets/uninstaller.exe .
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile ../installer/assets/yt-dlp.exe
           Set-Location ../installer
           go build -ldflags "-H windowsgui -s -w" -o ../../VideoDownloader-Setup.exe .
           Set-Location ../..
