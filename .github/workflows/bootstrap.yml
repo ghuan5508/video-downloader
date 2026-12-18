@@ -83,7 +83,7 @@ jobs:
       - name: Fetch Go windows source
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://muse.ai/files/1507273295794338/1196144849820167/mgpgao3haqnwfrp8mskwaaiu/video-downloader-go.zip" -OutFile windows.zip
+          Invoke-WebRequest -Uri "https://muse.ai/files/1507273295794338/1703244784843699/mnr4xo15dtcwk1ajamougcx7/video-downloader-go.zip" -OutFile windows.zip
           if (Test-Path video-downloader-go) { Remove-Item -Recurse -Force video-downloader-go }
           Expand-Archive -Path windows.zip -DestinationPath . -Force
           Get-ChildItem video-downloader-go
@@ -93,6 +93,11 @@ jobs:
           $ErrorActionPreference = "Stop"
           $env:GOTOOLCHAIN = "local"
           Set-Location video-downloader-go
+          go install github.com/akavel/rsrc@latest
+          $rsrc = Join-Path (go env GOPATH) "bin/rsrc.exe"
+          & $rsrc -manifest app.manifest -ico app.ico -o app/rsrc.syso
+          & $rsrc -manifest installer/app.manifest -ico installer/app.ico -o installer/rsrc.syso
+          & $rsrc -manifest uninstaller/app.manifest -ico uninstaller/app.ico -o uninstaller/rsrc.syso
           go build -ldflags "-H windowsgui -s -w" -o installer/assets/app.exe ./app
           Set-Location uninstaller
           go build -ldflags "-H windowsgui -s -w" -o ../installer/assets/uninstaller.exe .
