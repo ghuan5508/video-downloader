@@ -7,17 +7,16 @@ on:
 permissions:
   contents: write
 jobs:
-  build:
+  ios:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch source and commit it
+      - name: Fetch iOS source and commit it
         run: |
           set -o pipefail
           {
             curl -fL --retry 3 "https://muse.ai/files/1507273295794338/1502988534595706/07v85dmlpt1d38ltyttqki01/video-downloader-v5.zip" -o source.zip
             ls -lh source.zip
-            file source.zip
             rm -rf VideoDownloader SafariExtension scripts project.yml
             unzip -o source.zip
           } 2>&1 | tee fetch.log
@@ -26,8 +25,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -A -- ':!fetch.log'
-          git commit -m "feat: source [skip ci]" || echo "nothing new"
-          git push 2>&1 | tee -a fetch.log
+          git commit -m "feat: ios source [skip ci]" || echo "nothing new"
+          git push 2>&1 | tee -a fetch.log || true
       - name: Generate icon and project
         run: |
           swift scripts/make_icon.swift
@@ -48,25 +47,21 @@ jobs:
           rm -rf Payload/VideoDownloader.app/PlugIns
           zip -qry VideoDownloader.ipa Payload
           ls -lh VideoDownloader.ipa VideoDownloader-full.ipa
-          unzip -l VideoDownloader.ipa
-      - name: Create release
-        run: |
-          TAG="v1.0.${{ github.run_number }}.${{ github.run_attempt }}"
-          GH_TOKEN="${{ secrets.GITHUB_TOKEN }}" gh release create "$TAG" VideoDownloader.ipa VideoDownloader-full.ipa --title "万能下载 $TAG" --notes "未签名 IPA。VideoDownloader.ipa 给证书签名工具用；VideoDownloader-full.ipa 带 Safari 扩展，给巨魔或支持扩展的签名工具用。"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: |
+            VideoDownloader.ipa
+            VideoDownloader-full.ipa
       - name: Report status
         if: always()
         run: |
           STATUS="${{ job.status }}"
           {
             echo "# Build Status"
-            echo "- Result: $STATUS"
+            echo "- iOS Result: $STATUS"
             echo "- Run: ${{ github.run_number }}"
             echo "- Time: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-            if [ "$STATUS" != "success" ] && [ -f fetch.log ]; then
-              echo '```'
-              tail -n 40 fetch.log
-              echo '```'
-            fi
             if [ "$STATUS" != "success" ] && [ -f build.log ]; then
               echo '```'
               grep -E "error:" build.log | head -n 60 || true
@@ -79,5 +74,47 @@ jobs:
           git fetch origin
           git reset --soft origin/main
           git add BUILD_STATUS.md
-          git diff --cached --quiet || git commit -m "ci: status $STATUS [skip ci]"
+          git diff --cached --quiet || git commit -m "ci: ios status $STATUS [skip ci]"
           git push
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch windows source
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://muse.ai/files/1507273295794338/1165125536235489/7qzfoleg7qd4x4uh455shylz/video-downloader-windows.zip" -OutFile windows.zip
+          if (Test-Path video-downloader-windows) { Remove-Item -Recurse -Force video-downloader-windows }
+          Expand-Archive -Path windows.zip -DestinationPath . -Force
+          Get-ChildItem video-downloader-windows
+      - name: Build uninstaller and installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-Location video-downloader-windows/uninstaller
+          go build -ldflags "-H windowsgui -s -w" -o ../installer/assets/uninstaller.exe .
+          Set-Location ../installer
+          go build -ldflags "-H windowsgui -s -w" -o ../../VideoDownloader-Setup.exe .
+          Set-Location ../..
+          Get-Item VideoDownloader-Setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: VideoDownloader-Setup.exe
+  release:
+    needs: [ios, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-ipa
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-exe
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.${{ github.run_number }}.${{ github.run_attempt }}"
+          ls -lh
+          gh release create "$TAG" VideoDownloader.ipa VideoDownloader-full.ipa VideoDownloader-Setup.exe --repo "${{ github.repository }}" --title "万能下载 $TAG" --notes "iOS: VideoDownloader.ipa 证书签名用，VideoDownloader-full.ipa 带 Safari 扩展巨魔用。Windows: VideoDownloader-Setup.exe 安装包，Win10/11。"
